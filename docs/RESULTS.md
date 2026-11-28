@@ -194,3 +194,30 @@ The application drain is configurable (default 660 seconds), but Fargate's
 maximum `stopTimeout` is 120 seconds. That platform limit is shorter than the
 600-second dial timeout, so the code/test result is not a production guarantee
 for calls that exceed the platform's forced-stop window.
+
+## Post-slot dial revalidation follow-up
+
+Saved seed-1 reports locate the first nonzero duplicate/post-PTP counts at T5
+(35 / 5), before the candidate commits. T6 then increased them to 152 / 31
+and its dispatcher diff removed the prior `pre_dial_allowed()`/lease check
+while inserting the vendor-slot wait. T7 is logging-only; the later T8 report
+was timing-sensitive and is not evidence that T8 introduced the missing
+eligibility check.
+
+Added checks after slot reservation for current lease ownership, PTP/done and
+attempt-cap state, and dial cooldown, plus a final calling-window check after
+the database read. The new lease, PTP, and cooldown tests each failed before
+the fix and pass afterward. The one post-fix seed-1 report is
+[out/after_t6_revalidation_seed1.json](../out/after_t6_revalidation_seed1.json):
+
+| Metric | T6 saved seed-1 | Follow-up seed-1 |
+|---|---:|---:|
+| Duplicate dials within 10 minutes | 152 | 80 |
+| Dials after PTP | 31 | 16 |
+| Out-of-window dials | 0 | 0 |
+| Vendor 429s | 0 | 11 |
+
+The simulator is real-time and timing-sensitive; this single run shows the
+specific regression tests pass and reports fewer duplicates/post-PTP dials,
+but does not prove a deterministic reduction or zero campaign-level
+duplicates. The 11 vendor 429s are recorded rather than hidden.

@@ -385,3 +385,26 @@ but that is still shorter than the 600-second dial timeout and the app's
 the platform's forced-stop limit; production rollout must include an ECS
 draining/task-protection or lease-handoff design, and the 120-second limit
 must not be described as a full 660-second drain.
+
+## Follow-up: validate dial eligibility after the vendor-slot wait
+
+The saved reports show the first nonzero seed-1 duplicate/PTP metrics were
+already present after T5 (35 / 5), despite the T4 seed-1 report being 0 / 0.
+Among T6–T8, T6 introduced the missing final-validation gap: commit `3898b86`
+removed the `pre_dial_allowed()` and lease-renewal checks from `Dispatcher`
+when it added vendor-slot waiting. `reserve_vendor_start()` validates when it
+reserves a slot, but no longer rechecked lease ownership, PTP, or cooldown
+after the wait and immediately before `tel.dial()`. The saved T6 seed-1 report
+rose to 152 duplicates / 31 post-PTP dials. T7 only changes logging; T8 adds
+shutdown/health behavior and scheduler timing, so its later 211 / 57 report
+does not identify T8 as the source of the missing guard.
+
+The dispatcher now calls the existing store-backed `pre_dial_allowed()` after
+the slot wait and immediately before vendor invocation, checking owner/lease,
+terminal PTP state, attempt cap, and cooldown. Regression tests force each
+state to change after slot reservation; all three failed before the guard and
+pass with it. A final dial-time window check also handles the added DB read
+crossing the 19:00 boundary. The single follow-up seed-1 run reports 80
+duplicates / 16 post-PTP dials and zero out-of-window dials. These aggregates
+remain nonzero, so the change is not represented as a complete campaign-level
+resolution.

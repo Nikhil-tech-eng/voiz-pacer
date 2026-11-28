@@ -234,3 +234,26 @@
   red on the missing signal/drain/health APIs. The application drain can
   honor 660 seconds, but Fargate cannot; the 120-second forced-stop ceiling
   is explicitly retained as an unresolved production limitation.
+
+## 2026-11-28 - Post-slot dial revalidation follow-up
+
+- **Prompt/output:** Identify whether T6, T7, or T8 caused the duplicate and
+  post-PTP regression; recheck lease, PTP, and cooldown after slot waiting;
+  test first and run seed 1 only.
+- **Tools:** Compared saved seed-1 reports and commit diffs; added three
+  state-change tests and confirmed they failed on the current code; added
+  post-slot store validation and a post-query calling-window check; reran
+  the focused tests and one seed-1 simulation.
+- **Changed:** `Dispatcher.handle()` now revalidates the live lease, PTP,
+  attempt cap, and cooldown immediately before calling the vendor. It also
+  rechecks the calling window after that async database read. Added findings
+  and metrics to diagnosis/results.
+- **Results:** T4's saved run was 0 duplicates / 0 post-PTP; T5 was 35 / 5;
+  T6 was 152 / 31; the follow-up run was 80 / 16, with 0 out-of-window
+  dials and 11 vendor 429s. The focused three-state tests and final-window
+  test pass. No other seed or scenario was run.
+- **AI wrong/incomplete caught:** The first boundary-test setup used a
+  highly accelerated clock, so the earlier T4 guard rejected the call before
+  the intended delayed final validation. Lowering the clock speed and
+  asserting that validation itself finished after 19:00 produced a true
+  failing-first regression test.

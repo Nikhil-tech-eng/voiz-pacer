@@ -71,6 +71,27 @@ class Dispatcher:
             if self.stop_event and self.stop_event.is_set():
                 return
 
+            if not await self.store.pre_dial_allowed(
+                b.id,
+                item.owner,
+                self.clock.now(),
+                self.cfg.max_attempts_per_day,
+                600,
+            ):
+                return
+
+            call_start = self.clock.now() + timedelta(seconds=DIAL_START_GUARD_S)
+            if not within_calling_window(call_start, self.cfg):
+                await self.store.reschedule_for_window(
+                    b.id,
+                    next_calling_window(call_start, self.cfg),
+                    item.owner or None,
+                )
+                return
+
+            if self.stop_event and self.stop_event.is_set():
+                return
+
             started = self.clock.now()
             log.info("dialing borrower=%s", b.id)
             try:

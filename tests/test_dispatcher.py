@@ -3,6 +3,8 @@ import io
 import logging
 from datetime import datetime, timedelta
 
+import pytest
+
 from pacer.clock import IST, SimClock
 from pacer.config import PacerConfig
 from pacer.dispatcher import Dispatcher
@@ -254,6 +256,152 @@ def test_dispatcher_rechecks_lease_after_waiting_for_vendor_slot():
         assert tel.dials == []
         assert borrower.claim_owner == "sched-b"
         assert borrower.status == "in_progress"
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("changed_state", ["expired_lease", "ptp", "cooldown"])
+def test_dispatcher_revalidates_borrower_after_vendor_slot_wait(changed_state):
+    class StateChangingStore(Store):
+        def __init__(self, clock):
+            super().__init__(clock)
+            self.saw_wait = False
+            self.changed_state = False
+
+        async def reserve_vendor_start(
+            self,
+            borrower_id,
+            owner,
+            max_attempts,
+            cooldown_seconds,
+            lease_seconds,
+            spacing_seconds,
+        ):
+            status, available_at = await super().reserve_vendor_start(
+                borrower_id,
+                owner,
+                max_attempts,
+                cooldown_seconds,
+                lease_seconds,
+                spacing_seconds,
+            )
+            if status == "wait":
+                self.saw_wait = True
+            elif status == "reserved" and self.saw_wait and not self.changed_state:
+                now = self.clock.now()
+                if changed_state == "expired_lease":
+                    self.db.execute(
+                        "UPDATE borrowers SET claim_until = ? WHERE id = ?",
+                        ((now - timedelta(seconds=1)).isoformat(), borrower_id),
+                    )
+                elif changed_state == "ptp":
+                    self.db.execute(
+                        "UPDATE borrowers SET status = 'done', last_outcome = 'ptp',"
+                        " claim_owner = NULL, claim_until = NULL WHERE id = ?",
+                        (borrower_id,),
+                    )
+                else:
+                    self.db.execute(
+                        "UPDATE borrowers SET last_dial_started_at = ? WHERE id = ?",
+                        (now.isoformat(), borrower_id),
+                    )
+                self.db.commit()
+                self.changed_state = True
+            return status, available_at
+
+    async def go():
+        clock = SimClock(datetime(2026, 11, 24, 12, 0, tzinfo=IST), speed=1200)
+        store = StateChangingStore(clock)
+        store.seed([{
+            "id": 1,
+            "lender_id": "LENDER_A",
+            "name": "Test Borrower",
+            "phone": "9999999999",
+            "amount_due": 100,
+            "next_attempt_at": clock.now().isoformat(),
+        }])
+        claimed = await store.claim_due(clock.now(), 3, 1, "sched-a", 660)
+        assert len(claimed) == 1
+        store.db.execute(
+            "UPDATE vendor_start_limiter SET last_reserved_at = ? WHERE id = 1",
+            (clock.now().isoformat(),),
+        )
+        store.db.commit()
+
+        tel = RecordingTelephony()
+        dispatcher = Dispatcher(
+            store,
+            asyncio.Queue(),
+            tel,
+            SlotPool(1),
+            clock,
+            PacerConfig(dial_timeout_s=600, vendor_start_spacing_s=60),
+        )
+        await dispatcher.handle(QueueItem(1, clock.now(), "sched-a"))
+
+        borrower = await store.get(1)
+        assert store.saw_wait
+        assert store.changed_state
+        assert tel.dials == []
+        assert borrower.attempts == 0
+
+    asyncio.run(go())
+
+
+def test_dispatcher_rechecks_calling_window_after_final_store_validation():
+    class SlowPreDialStore(Store):
+        def __init__(self, clock):
+            super().__init__(clock)
+            self.pre_dial_checked = False
+            self.validation_finished_at = None
+
+        async def pre_dial_allowed(
+            self, borrower_id, owner, now, max_attempts, cooldown_seconds
+        ):
+            allowed = await super().pre_dial_allowed(
+                borrower_id, owner, now, max_attempts, cooldown_seconds
+            )
+            self.pre_dial_checked = True
+            await self.clock.sleep(20)
+            self.validation_finished_at = self.clock.now()
+            return allowed
+
+    async def go():
+        clock = SimClock(datetime(2026, 11, 24, 18, 59, 45, tzinfo=IST), speed=100)
+        store = SlowPreDialStore(clock)
+        store.seed([{
+            "id": 1,
+            "lender_id": "LENDER_A",
+            "name": "Test Borrower",
+            "phone": "9999999999",
+            "amount_due": 100,
+            "next_attempt_at": clock.now().isoformat(),
+        }])
+        claimed = await store.claim_due(clock.now(), 3, 1, "sched-a", 660)
+        assert len(claimed) == 1
+        tel = RecordingTelephony()
+        dispatcher = Dispatcher(
+            store,
+            asyncio.Queue(),
+            tel,
+            SlotPool(1),
+            clock,
+            PacerConfig(dial_timeout_s=600),
+        )
+
+        await dispatcher.handle(QueueItem(1, clock.now(), "sched-a"))
+
+        borrower = await store.get(1)
+        assert store.pre_dial_checked
+        assert store.validation_finished_at >= datetime(
+            2026, 11, 24, 19, 0, tzinfo=IST
+        )
+        assert tel.dials == []
+        assert borrower.attempts == 0
+        assert borrower.status == "pending"
+        assert datetime.fromisoformat(borrower.next_attempt_at) == datetime(
+            2026, 11, 25, 8, 0, tzinfo=IST
+        )
 
     asyncio.run(go())
 
