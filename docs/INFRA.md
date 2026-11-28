@@ -43,3 +43,14 @@
 - **Remaining:** Application leasing must still renew or release the item
   explicitly; the 660-second timeout is a redelivery bound, not a correctness
   mechanism.
+
+## I7 — IAM
+
+- **Symptom/amplification:** A wildcard task policy would allow any AWS API
+  access if the container or vendor credentials were compromised.
+- **Fix:** ECS task and execution roles are separate. The task role can only
+  receive, delete, inspect, and change visibility of the dial queue/DLQ.
+  The execution role can pull the named ECR repository, write to the pacer log
+  group, and read only the vendor and RDS secrets.
+- **Note:** This Terraform assumes the ECR repository is named `voiz-pacer`;
+  repository ARNs should be parameterized if the final account layout differs.

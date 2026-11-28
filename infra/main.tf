@@ -128,16 +128,81 @@ resource "aws_iam_role" "task" {
   })
 }
 
-resource "aws_iam_role_policy" "task" {
-  name = "voiz-pacer-task"
+resource "aws_iam_role" "execution" {
+  name = "voiz-pacer-execution"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "task_sqs" {
+  name = "voiz-pacer-task-sqs"
   role = aws_iam_role.task.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
-      Action   = "*"
-      Resource = "*"
+      Action = [
+        "sqs:SendMessage",
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes",
+        "sqs:ChangeMessageVisibility",
+      ]
+      Resource = [
+        aws_sqs_queue.dial_queue.arn,
+        aws_sqs_queue.dial_dlq.arn,
+      ]
     }]
+  })
+}
+
+resource "aws_iam_role_policy" "execution" {
+  name = "voiz-pacer-execution"
+  role = aws_iam_role.execution.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "ecr:GetAuthorizationToken",
+        ]
+        Resource = "*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:GetDownloadUrlForLayer",
+          "ecr:BatchGetImage",
+        ]
+        Resource = "arn:aws:ecr:ap-south-1:*:repository/voiz-pacer"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "logs:CreateLogStream",
+          "logs:PutLogEvents",
+        ]
+        Resource = "${aws_cloudwatch_log_group.pacer.arn}:*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "secretsmanager:GetSecretValue",
+        ]
+        Resource = [
+          aws_secretsmanager_secret.vendor_api.arn,
+          aws_db_instance.pacer.master_user_secret[0].secret_arn,
+        ]
+      },
+    ]
   })
 }
 
@@ -153,7 +218,7 @@ resource "aws_ecs_task_definition" "pacer" {
   cpu                      = 256
   memory                   = 512
   task_role_arn            = aws_iam_role.task.arn
-  execution_role_arn       = aws_iam_role.task.arn
+  execution_role_arn       = aws_iam_role.execution.arn
 
   container_definitions = jsonencode([{
     name         = "pacer"
