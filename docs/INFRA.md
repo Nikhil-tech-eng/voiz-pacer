@@ -63,3 +63,15 @@
   30-day retention period.
 - **Boundary:** Infrastructure encryption is not PII redaction. PII removal
   is handled in code and remains out of scope for this infra batch.
+
+## I9 — CloudWatch alarms
+
+| Alarm | Metric / threshold | Why it pages early |
+|---|---|---|
+| Dial queue age | Oldest SQS message >300 seconds for 1 minute | Detects stalled dispatch or a queue backlog within 5 minutes. |
+| Dial DLQ | Visible DLQ messages >0 for 1 minute | Detects repeated delivery failures before borrowers are silently stranded. |
+| ECS capacity | Running Pacer tasks <2 for 2 minutes | Detects loss of redundancy and scale-in that cuts dialing capacity. |
+| RDS CPU | DB CPU >80% for 2 minutes | Detects database contention that delays shared lease and claim operations. |
+
+The optional `alarm_topic_arn` variable supplies the SNS paging target; with no
+target, alarms are defined but do not route notifications.
