@@ -54,3 +54,12 @@
   group, and read only the vendor and RDS secrets.
 - **Note:** This Terraform assumes the ECR repository is named `voiz-pacer`;
   repository ARNs should be parameterized if the final account layout differs.
+
+## I8 — Logging
+
+- **Symptom/amplification:** Unbounded log retention increased monthly cost,
+  and plaintext or PII-bearing application lines could persist in exports.
+- **Fix:** CloudWatch logs use a customer-managed, rotating KMS key and a
+  30-day retention period.
+- **Boundary:** Infrastructure encryption is not PII redaction. PII removal
+  is handled in code and remains out of scope for this infra batch.

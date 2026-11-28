@@ -111,8 +111,21 @@ resource "aws_secretsmanager_secret_version" "vendor_api" {
 }
 
 # ---------------------------------------------------------------- logs
+resource "aws_kms_key" "pacer_logs" {
+  description             = "VOIZ pacer CloudWatch log encryption"
+  deletion_window_in_days = 30
+  enable_key_rotation     = true
+}
+
+resource "aws_kms_alias" "pacer_logs" {
+  name          = "alias/voiz-pacer-logs"
+  target_key_id = aws_kms_key.pacer_logs.key_id
+}
+
 resource "aws_cloudwatch_log_group" "pacer" {
-  name = "/ecs/voiz-pacer"
+  name              = "/ecs/voiz-pacer"
+  retention_in_days = 30
+  kms_key_id        = aws_kms_key.pacer_logs.arn
 }
 
 # ---------------------------------------------------------------- IAM
