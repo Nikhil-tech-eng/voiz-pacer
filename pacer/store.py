@@ -180,6 +180,57 @@ class Store:
         self.db.commit()
         return cur.rowcount == 1
 
+    async def pre_dial_allowed(
+        self,
+        borrower_id: int,
+        owner: str,
+        now: datetime,
+        max_attempts: int,
+        cooldown_seconds: int,
+    ) -> bool:
+        await self._rt()
+        now_text = now.isoformat()
+        cutoff_text = (now - timedelta(seconds=cooldown_seconds)).isoformat()
+
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            row = self.db.execute(
+                "SELECT status, attempts, last_outcome, last_dial_started_at,"
+                " claim_owner, claim_until FROM borrowers WHERE id = ?",
+                (borrower_id,),
+            ).fetchone()
+            if not row:
+                self.db.rollback()
+                return False
+
+            if row["status"] == "done":
+                self.db.commit()
+                return False
+            if row["last_outcome"] == "ptp":
+                self.db.commit()
+                return False
+            if row["attempts"] >= max_attempts:
+                self.db.commit()
+                return False
+            if row["last_dial_started_at"] and row["last_dial_started_at"] > cutoff_text:
+                self.db.commit()
+                return False
+            if owner:
+                if (
+                    row["status"] != "in_progress"
+                    or row["claim_owner"] != owner
+                    or not row["claim_until"]
+                    or row["claim_until"] <= now_text
+                ):
+                    self.db.commit()
+                    return False
+
+            self.db.commit()
+            return True
+        except Exception:
+            self.db.rollback()
+            raise
+
     async def record_dial_start(self, borrower_id: int, started_at: datetime) -> None:
         await self._rt()
         self.db.execute(

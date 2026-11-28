@@ -99,3 +99,23 @@
   remaining duplicates were primarily PTP revalidation. CDR/attempt tracing
   identified equal timeout/lease boundaries and immediate 429 reclaims as
   separate T2 defects. Those are now guarded in code and tests.
+
+## 2026-11-28 - T3 borrower revalidation before dial
+
+- **Prompt/output:** Implement T3 to re-check live borrower state right before
+  dialing, skip PTP/done/capped/wrong-lease/recent-dial rows, and keep PTP
+  independent of the 10-minute cooldown.
+- **Tools:** Added PTP, cooldown, done/capped pytest regressions; ran them on
+  original code to show PTP and cooldown failures; patched Store and Dispatcher;
+  ran the full pytest suite and four required campaign scenarios.
+- **Changed:** Added a shared store pre-dial transaction in
+  `pacer/store.py`, called it after lease renewal in
+  `pacer/dispatcher.py`, closed PTP/done/capped rows, and added T3
+  diagnosis/decision/result/assumption evidence.
+- **Rejected:** No edits to `pacer/telephony.py` or `sim/report.py`. No
+  calling-window change, which remains T4.
+- **AI wrong/incomplete caught:** The first red-test implementation used a
+  recording telephony return value of `None`, so the original-code PTP and
+  cooldown assertions were obscured by an `AttributeError` after dialing.
+  Switching the test double to `CallResult("no_answer", 5)` produced two clean
+  behavioral failures: the PTP and cooldown tests each observed a dial.

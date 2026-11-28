@@ -88,3 +88,18 @@ After lease renewal, 429 backoff, and a shared 600-second dial-start guard:
 These values vary by seed and wall-clock timing; they are evidence, not
 deterministic targets. The guard has focused coverage for 599 seconds versus
 600 seconds, wrong-owner claims, expired claims, and 429 backoff/clearing.
+
+## T3 before/after
+
+| Scenario | T2 / before PTP metric | T3 dials after PTP | T3 duplicates <10m | T3 429s |
+|---|---:|---:|---:|---:|
+| Seed 1 / default | 16 (independent `out/before.json`) | 0 | 0 | 339 |
+| Seed 2 / default | Not separately baselined for T3 | 0 | 0 | 365 |
+| 3 schedulers | Not separately baselined for T3 | 0 | 0 | 433 |
+| Hang rate 0.05 | Not separately baselined for T3 | 0 | 0 | 369 |
+
+The T3 implementation revalidates live DB state immediately after claim renewal
+and before vendor invocation. PTP, done/capped status, wrong/expired ownership,
+and the 10-minute dial cooldown all block dialing in the store. PTP closes the
+borrower independently of the cooldown. The campaign's required PTP metric is
+zero in seed 1, seed 2, three-replica, and 5%-hang runs.

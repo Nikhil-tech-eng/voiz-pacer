@@ -203,3 +203,25 @@ CDR/attempt evidence: trace pairs showed a hung CDR followed by a later CDR
 and attempt rows with attempt_no 1 then 2. A separate attempt snapshot showed
 a 429 attempt row with no CDR followed later by a real attempt. This confirms
 429 and lease timing must be separated from vendor CDRs.
+
+## T3: dial-time borrower revalidation
+
+Root cause: `pacer/dispatcher.py` fetches the borrower before acquiring a slot
+and renewing the lease, but it does not revalidate the current stored state
+immediately before vendor invocation. A promise-to-pay can be recorded while
+an already-claimed queue item waits, yet the dispatcher can still call
+`tel.dial()`. The queued item's initial borrower snapshot can also become stale
+for `status`, `attempts`, and `last_dial_started_at`.
+
+Evidence: the baseline report has `dials_after_ptp` = 16. The remaining
+duplicates in the T2 campaign runs include PTP outcomes; in the simulator,
+`pacer/store.py` persists PTP as `last_outcome = "ptp"` and
+`pacer/telephony.py` (unchanged) also creates a CDR for the first placement.
+The dispatcher in `pacer/dispatcher.py` does not currently check
+`last_outcome`, `attempts`, `status`, or `last_dial_started_at` at the
+vendor-call boundary.
+
+Required fix: refresh and validate borrower state under the store transaction
+immediately before dialing. Reject if PTP is recorded, the borrower is done or
+over the attempt cap, the dial cooldown is still active, or the queue owner no
+longer holds a live claim.

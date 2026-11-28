@@ -50,3 +50,14 @@
   dial start.
 - The duplicate report window is a minimum 600-second no-redial guard. Retry
   policy remains a separate later scheduling decision.
+
+## T3 assumptions
+
+- A recorded PTP outcome is terminal: it blocks every later dial immediately,
+  regardless of elapsed time since the first call or whether a 10-minute
+  cooldown has expired.
+- `status = "done"` and `attempts >= max_attempts_per_day` are terminal for
+  dispatcher reuse. A PTP, done, or capped row is closed/released rather than
+  redialed.
+- The 600-second cooldown is measured from `last_dial_started_at`, shared in
+  the DB, and is independent of PTP safety.

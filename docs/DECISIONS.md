@@ -57,3 +57,17 @@ back off 429 retries for 30 minutes, and block a new claim for 600 seconds
 after a real dial start. The DB timestamp is shared across pods; 429 clears
 it because no CDR exists. This is stronger than in-process dedupe and does
 not modify the vendor mock or CDR report.
+
+## T3 — Revalidate borrower state before dialing
+
+The candidate guard is a shared store read/transaction immediately before
+vendor invocation. The trade-off is another DB round trip on the hot dial path,
+but it removes stale PTP/status/attempt/cooldown state and works across pods.
+Dispatcher-only checks would be process-local or stale; scheduler-only checks
+remain vulnerable to PTP and cooldown changes after enqueue.
+
+**Chosen:** store-backed pre-dial validation after lease renewal. PTP is checked
+and handled independently of the 10-minute dial cooldown. Wrong or expired
+claims, done borrowers, attempt-capped borrowers, and recent dial starts are
+also rejected before vendor invocation. PTP/done/capped rows are closed so they
+do not remain stranded on an active claim.

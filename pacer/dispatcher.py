@@ -43,6 +43,21 @@ class Dispatcher:
             if not renewed:
                 self.slots.release()
                 return
+        allowed = await self.store.pre_dial_allowed(
+            b.id,
+            item.owner,
+            self.clock.now(),
+            self.cfg.max_attempts_per_day,
+            600,
+        )
+        if not allowed:
+            current = await self.store.get(b.id)
+            if current.last_outcome == "ptp":
+                await self.store.close(b.id, "ptp")
+            elif current.status == "done" or current.attempts >= self.cfg.max_attempts_per_day:
+                await self.store.close(b.id, "closed")
+            self.slots.release()
+            return
         try:
             await self.store.mark_in_progress(b.id)
             attempt_no = await self.store.increment_attempts(b.id)
