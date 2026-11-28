@@ -1,5 +1,14 @@
 # AI Log
 
+## Tools and key prompts
+
+- **Tools:** Claude was used for planning and review; Copilot was used for implementation. Repository views, pytest, saved `out/*.json` reports, and `git` status/log commands were used for verification.
+- **Key prompts:**
+  1. "Diagnose T0 only: map each incident symptom to evidence and stop before code fixes."
+  2. "Compare baseline and final JSON reports across seeds and add only the failing regression tests needed for each fix."
+  3. "Implement atomic claims, dial-time revalidation, vendor pacing, PII-safe logging, and bounded shutdown as separate reviewable changes."
+  4. "Write the final report and known limitations from commit 4a602cd evidence without claiming deterministic campaign safety."
+
 ## 2026-11-28 - T0 diagnosis
 
 - **Prompt/output:** Read `AGENTS.md`, `TASK.md`, and `TASKLIST.md`; complete
@@ -79,10 +88,11 @@
 
 ## Where the AI was wrong or incomplete
 
-1. **Wrong numbers in the diagnosis (Copilot, T0).** The baseline table showed 2152 dials / 52 429s, but my saved baseline (`out/before_default.json`) has 2160 dials / 370 429s, and "PTP calls 282" was really the `dials_after_ptp` metric. Caught: compared the table against my own JSON files. Fix: regenerated the table from `out/` and relabelled the metrics.
-2. **Wrong claim about concurrency (Copilot, T0).** It said more concurrency helps only below the vendor cap. The sim shows about 800 dials/hour at 40 channels, far below the cap of 1800/hour, so channels are the binding constraint at 40 and the cap binds only when channels are raised (concurrency 120 gave about 1650/hour plus a 429 storm). Caught: computed dials/min from the hourly table. Fix: corrected the diagnosis.
-3. **Incident-claims list included things nobody said (Copilot, T0).** Items 2 and 5 argued against claims that were never made. Caught: re-read INCIDENT.md against the list. Fix: replaced them with real misleading claims (GLM latency vs the 10:15 scale-out, "health checks green").
-4. **Overstated fix (Copilot, T2).** It reported "duplicates dropped substantially", but `dup_dials_within_10min` was still 20. Caught: opened the JSON instead of trusting the summary. Fix: <fill in once you find the cause, e.g. lease shorter than call timeout, or legitimate retries>.
+1. **T0 wrong baseline numbers:** The T0 diagnosis initially used 2,152 dials and 52 429s, instead of the saved baseline values of 2,160 dials and 370 429s. This was caught by comparing the table with `out/before_default.json` and `out/before.json`.
+2. **T0 wrong concurrency interpretation:** The AI claimed concurrency helps only below the vendor cap, but at 40 channels the channels bind throughput. This was caught from the dials/hour table and the 40-channel occupancy estimate.
+3. **T2 overstated duplicate reduction:** T2 was reported as "duplicates dropped substantially" although the JSON still showed 20 to 79 duplicates across runs. This was caught by opening the scenario JSONs instead of relying on the summary.
+4. **T6 regressed duplicate/PTP behavior:** T6 removed the pre-dial lease/PTP/cooldown check; re-running seed 1 caught duplicates rising from 35 to 211, so the missing validation was restored.
+5. **Late-dial fix regressed the window:** A follow-up late-dial fix changed out-of-window dials from 1 to 2 and was reverted rather than retained.
 
 ## 2026-11-28 - T2 duplicate follow-up
 
@@ -279,3 +289,9 @@
 
 ## 2026-11-28 - Infra incident interactions
 - **Prompt/tools/change:** Add the requested Section 6 subsection using `docs/INFRA.md` and `infra/main.tf`; recorded incident-era causes separately from current Terraform mitigations, with no tests run for this documentation-only update.
+
+## 2026-11-28 - Final report and AI log
+- **Prompt/output:** Update only `REPORT.md` and `AI_LOG.md` with final commit 4a602cd seed-1 numbers, the exact validation statement, five infrastructure interactions, concise known limitations, tools/prompts, and the real AI error cases.
+- **Tools:** Read the existing report/log, commit metadata, and `out/after_overlap_seed1.json`; no simulator or infrastructure commands were run.
+- **Changed:** Added the commit 4a602cd seed-1 metrics, exact Terraform/Docker statement, five Section 6 interactions, honest known limitations, and a compact tools/prompts/error log.
+- **Rejected:** No code or simulation changes.

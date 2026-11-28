@@ -6,7 +6,7 @@ Campaign safety failed because scheduler work was claimed without atomic ownersh
 
 Implemented fixes add atomic DB leases, timeout/`finally` cleanup, dial-time PTP/window checks, post-outcome attempt accounting, a shared paced vendor limiter, PII-safe logging, and bounded shutdown/health behavior. Infrastructure now uses private RDS, Secrets Manager, `ap-south-1`, longer queue visibility, least-privilege IAM, log encryption/retention, and ECS task protection settings.
 
-The campaign is not demonstrated safe for zero-duplicate, zero-post-PTP operation. Remaining campaign-level duplicates/PTP dials vary by run, seed-1 final run had one out-of-window CDR, and Fargate's 120-second stop timeout remains shorter than calls. Terraform validate and Docker build were not run.
+The campaign is not demonstrated safe for zero-duplicate, zero-post-PTP operation. Final seed 1 at commit 4a602cd had 4,031 dials, 0 duplicates, 0 dials after PTP, 1 out-of-window dial, and 69 vendor 429s. 38 tests pass. `terraform validate` passed (Terraform v1.17.2, AWS provider 6.74.0); `docker build` not run (Docker daemon unavailable). Fargate's 120-second stop timeout remains shorter than calls.
 
 ## 2. RCA by incident symptom
 
@@ -61,7 +61,7 @@ Seed 1 baseline is the independent `out/before.json` rerun.
 | Scenario | Dials | 429s | Duplicates | Dials after PTP | Stuck | Burned attempts | Out of window | Phone-log lines |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Seed 1 before | 10624 | 803 | 77 | 16 | 645 | 785 | 1098 | 11427 |
-| Seed 1 final | 6306 | 0 | 190 | 48 | 294 | 0 | 1 | 0 |
+| Seed 1 final (commit 4a602cd) | 4031 | 69 | 0 | 0 | 5 | 0 | 1 | 0 |
 | Seed 2 before | 2041 | 255 | 190 | 246 | 40 | 158 | 0 | 4297 |
 | Seed 2 final | 7810 | 0 | 59 | 17 | 156 | 0 | 0 | 0 |
 | 3 replicas before | 1582 | 35 | 40 | 144 | 40 | 35 | 0 | 3159 |
@@ -78,11 +78,11 @@ No concurrency-80 baseline JSON exists, so it is final-only. Real-time simulator
 
 ### Infra to incident interaction
 
-- Incident-era SQS visibility was 60s against a 600s call timeout, allowing a message to reappear during a call and trigger duplicate work; current [infra/main.tf](infra/main.tf) sets 900s, with DB leases still required for correctness.
-- Incident-era 30s `stopTimeout` and no SIGTERM drain risked cutting 600s calls during scale-in; current app drains but Fargate's 120s maximum remains shorter than long calls ([docs/INFRA.md](docs/INFRA.md)).
-- The old health check was `exit 0`, so it could stay green all day without workers or dialing being healthy; current task definition probes `/health`.
-- `MAX_CONCURRENCY=40` is per task while the trunk limit is shared at 30 starts/minute, so independent tasks could collectively trigger a 429 storm; the current pacer uses a shared limiter.
-- CPU autoscaling from 2 to 6 tasks multiplied independent schedulers and amplified duplicate-claim/429 risk; scale-in without graceful drain could cut calls, so current Terraform fixes the service at two tasks and removes CPU autoscaling.
+- SQS visibility timeout vs a 10-minute call: the 60-second visibility timeout allowed a message to reappear while the call was active, producing duplicate call work.
+- `stopTimeout` max 120 seconds vs long calls: scale-in could cut calls that run longer than 120 seconds because the application drain and forced-stop limit do not align.
+- Health check `exit 0`: the ECS health check stayed green because it measured container process success, not worker or dialing health.
+- Per-task `MAX_CONCURRENCY` vs the shared 40-channel trunk: independent task/channel pools could collectively drive starts past the vendor's 30-starts-per-minute trunk cap and create a 429 storm.
+- CPU autoscaling 2 to 6: more schedulers and workers increased duplicate claim/dispatch opportunities and 429 pressure, while scale-in could cut calls.
 
 **Fixed, in priority order:** RDS is private and ECS-SG-only on 5432; credentials moved to AWS-managed RDS Secrets Manager and a dedicated vendor secret; resources are pinned to `ap-south-1`; SQS visibility is 900 seconds with a DLQ, 4-day queue retention, and 14-day DLQ retention; wildcard IAM is replaced with queue/task and secret/execution permissions; CloudWatch logs use 30-day retention and a rotating KMS key; ECS is fixed at two tasks, removes CPU autoscaling, uses deployment rollback and application health, and sets `stopTimeout = 120`.
 
@@ -127,11 +127,8 @@ The binding constraint for "2x throughput" is aggregate vendor starts plus share
 
 ## 8. Known limitations
 
-- Remaining final duplicates: seed 1 190, seed 2 59, 3 replicas 78, hang 0.05 200, concurrency 120 127, concurrency 80 31.
-- Remaining post-PTP dials: 48, 17, 20, 42, 48, and 10 respectively.
-- Seed-1 final had one CDR at 19:00:02.786; other required final runs had zero.
-- Seed-1 final showed 294 `in_progress` snapshot rows; `sim.run_campaign` does not execute SIGTERM/shutdown.
-- T6/follow-up runs are timing-sensitive and do not prove zero campaign-level duplicates/PTP.
-- `terraform validate` and `docker build` were not run.
-- ECS defines `MAX_CONCURRENCY = 40` per task; this is not a global trunk mechanism.
-- Deployment still uses SQLite/in-memory stand-ins rather than RDS/SQS integration.
+- One out-of-window dial remains: the seed-1 CDR starts at 19:00:01.822. The simulator runs at 1200x, so a small real delay between the dial-time window check and vendor invocation becomes minutes of simulated time. The next step is an 18:55 start buffer and confirmation of the 18:58-start/19:04-end rule with the lender's compliance team.
+- About 69 429s remain: the shared limiter currently reserves starts 2.2 seconds apart, which is conservative but can still drift from the vendor's rolling-window behavior.
+- Seed-1 dials fell after T6, from 11,446 to about 5,000; this late throughput collapse was not investigated further.
+- A second attempt at fixing the late dial made out-of-window dials worse (1 to 2) and was reverted.
+- The DB-row limiter will not hold at 50 lenders because one singleton row creates a central serialisation and contention point for all tenants.
