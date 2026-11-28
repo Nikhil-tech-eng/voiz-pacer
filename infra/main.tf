@@ -45,9 +45,9 @@ resource "aws_security_group" "db" {
   vpc_id = var.vpc_id
 
   ingress {
-    from_port   = 5432
-    to_port     = 5432
-    protocol    = "tcp"
+    from_port       = 5432
+    to_port         = 5432
+    protocol        = "tcp"
     security_groups = [aws_security_group.ecs_tasks.id]
   }
 
@@ -84,22 +84,22 @@ resource "aws_db_subnet_group" "pacer" {
 }
 
 resource "aws_db_instance" "pacer" {
-  identifier              = "voiz-pacer-db"
-  engine                  = "postgres"
-  engine_version          = "16"
-  instance_class          = "db.t3.micro"
-  allocated_storage       = 20
-  db_name                 = "pacer"
-  username                = "pacer_admin"
+  identifier                  = "voiz-pacer-db"
+  engine                      = "postgres"
+  engine_version              = "16"
+  instance_class              = "db.t3.micro"
+  allocated_storage           = 20
+  db_name                     = "pacer"
+  username                    = "pacer_admin"
   manage_master_user_password = true
-  publicly_accessible     = false
-  multi_az                = true
-  storage_encrypted       = true
-  backup_retention_period = 14
-  skip_final_snapshot     = true
-  deletion_protection     = true
-  vpc_security_group_ids  = [aws_security_group.db.id]
-  db_subnet_group_name    = aws_db_subnet_group.pacer.name
+  publicly_accessible         = false
+  multi_az                    = true
+  storage_encrypted           = true
+  backup_retention_period     = 14
+  skip_final_snapshot         = true
+  deletion_protection         = true
+  vpc_security_group_ids      = [aws_security_group.db.id]
+  db_subnet_group_name        = aws_db_subnet_group.pacer.name
 }
 
 resource "aws_secretsmanager_secret" "vendor_api" {
@@ -163,7 +163,7 @@ resource "aws_iam_role_policy" "task_sqs" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect   = "Allow"
+      Effect = "Allow"
       Action = [
         "sqs:SendMessage",
         "sqs:ReceiveMessage",
@@ -238,10 +238,10 @@ resource "aws_ecs_task_definition" "pacer" {
   execution_role_arn       = aws_iam_role.execution.arn
 
   container_definitions = jsonencode([{
-    name         = "pacer"
-    image        = "123456789012.dkr.ecr.ap-south-1.amazonaws.com/voiz-pacer:latest"
-    essential    = true
-    stopTimeout  = 120
+    name        = "pacer"
+    image       = "123456789012.dkr.ecr.ap-south-1.amazonaws.com/voiz-pacer:latest"
+    essential   = true
+    stopTimeout = 120
     environment = [
       { name = "MAX_CONCURRENCY", value = "40" },
       { name = "RUN_SCHEDULER", value = "true" },
@@ -299,8 +299,8 @@ resource "aws_ecs_service" "pacer" {
   deployment_maximum_percent         = 200
 
   network_configuration {
-    subnets         = var.private_subnet_ids
-    security_groups = [aws_security_group.ecs_tasks.id]
+    subnets          = var.private_subnet_ids
+    security_groups  = [aws_security_group.ecs_tasks.id]
     assign_public_ip = false
   }
 }
