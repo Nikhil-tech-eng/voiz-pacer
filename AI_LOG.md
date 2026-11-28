@@ -138,3 +138,23 @@
   and several T4 runs still showed CDRs after 19:00. A 1-second dispatch
   allowance at the final vendor-call boundary eliminated those CDRs in seed,
   replica, hang, and concurrency-120 runs.
+
+## 2026-11-28 - T5 attempt accounting
+
+- **Prompt/output:** Count an attempt only for a vendor-placed call. Roll back
+  or avoid counting on 429 and dispatcher-owned errors; keep timeout/hang
+  accounting when the vendor CDR proves placement and compare DB attempts
+  with CDR count per borrower.
+- **Tools:** Added pytest regressions for 429, own error, success, and hang;
+  confirmed 429 and own-error tests failed on the original implementation,
+  patched the dispatcher, ran all 23 pytest tests, and ran seed 1, seed 2,
+  3-replica, and 5%-hang simulations.
+- **Changed:** Attempt increment/attempt-row/dial-start recording moved to
+  placed-call outcomes. 429 and generic dispatcher exceptions no longer create
+  attempt state. Added T5 diagnosis, decision, assumption, and result records.
+- **Rejected:** No edit to `pacer/telephony.py` or `sim/report.py`; no global
+  rate limiter or PII logging fix, which remain later tasks.
+- **AI wrong/incomplete caught:** The first review considered `TelephonyError`
+  to be entirely unplaced. The vendor mock defines it as a call placed but
+  carrier-failed, with a CDR already appended, so T5 now counts it while
+  excluding `RateLimited` (429) and generic own exceptions.

@@ -78,3 +78,16 @@
 - For T4, work that arrives outside the window is released back to pending and
   rescheduled to 08:00 on the next calling day. It does not increment attempts
   or create a placed-call attempt row.
+
+## T5 assumptions
+
+- A vendor `429` is not a placed call and does not increment
+  `borrowers.attempts` or create a `call_attempts` row.
+- A timeout or hang is counted when the vendor ledger contains a CDR for the
+  borrower. In the mock, CDR creation occurs after the 429 check and before
+  hang sleep, so dispatcher timeout of a hung call remains a real attempt.
+- `TelephonyError` is a vendor-side/carrier outcome after vendor placement in
+  this mock, so it counts as an attempt. Generic exceptions from the
+  dispatcher or local transport logic do not count.
+- Store attempt count and attempt-row count are compared against vendor CDR
+  count per borrower. Vendor CDRs are the audit source of truth.

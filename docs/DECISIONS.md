@@ -88,3 +88,21 @@ not increment attempt count or create an attempt row. The dispatcher uses a
 post-19:00 CDR after the vendor round trip. This implementation treats call
 START, not call END, as the compliance event and records the lender
 confirmation requirement in `docs/ASSUMPTIONS.md`.
+
+## T5 — Count only placed call attempts
+
+Candidate approaches are:
+
+1. **Rollback after unplaced outcomes:** Keep the pre-call increment and delete
+   or decrement it for 429/own-error/timeout paths. The trade-off is that a
+   process crash or partial store failure can leave false state.
+2. **Post-outcome accounting:** Increment and insert only after the vendor
+   confirms success or an outcome establishes a placed call. It makes store
+   state outcome-aware but requires explicit exception handling.
+3. **Vendor-acknowledged CDR reconciliation:** Query or reconcile the vendor
+   CDR ledger before counting. This is authoritative but cannot be assumed
+   real-time or available to every call path.
+
+**Chosen:** option 2 for T5. It avoids false attempts for 429 and
+dispatcher-local exceptions, while counting successful, timeout/hang, and
+carrier-error outcomes that the vendor ledger establishes as placed calls.

@@ -48,7 +48,7 @@ Never edit `pacer/telephony.py` or `sim/report.py`. Do not edit INCIDENT.md or t
   Metric: `out_of_window_dials` is 0, `latest_dial` before 19:00.
   Commit: `fix(compliance): enforce calling window at dial time`
 
-- [ ] **T5. Attempt accounting.** Count an attempt only when the vendor actually placed a call. Not on 429, timeout, or our own error. Compare pacer DB vs vendor CDRs.
+- [x] **T5. Attempt accounting.** Count an attempt only when the vendor actually placed a call. Not on 429, timeout, or our own error. Compare pacer DB vs vendor CDRs.
   Metric: `attempts_burned_without_dial` is 0, `borrowers_over_attempt_cap` is 0.
   Commit: `fix(dispatcher): count only real dial attempts`
 
@@ -75,8 +75,8 @@ Never edit `pacer/telephony.py` or `sim/report.py`. Do not edit INCIDENT.md or t
 
 For each: explain which symptom it caused or amplified, fix it, list in order of priority.
 
-- [x]**I1. RDS exposure:** public access, open security group, no private subnets. Allow only the ECS task SG on 5432.
-- [x]**I2. Secrets:** anything in `.env`, task env vars, or Terraform in plaintext. Move to Secrets Manager/SSM references.
+- [x] **I1. RDS exposure:** public access, open security group, no private subnets. Allow only the ECS task SG on 5432.
+- [x] **I2. Secrets:** anything in `.env`, task env vars, or Terraform in plaintext. Move to Secrets Manager/SSM references.
 - [x] **I3. Data residency:** region and any non-India resources. Pin to ap-south-1 (confirm requirement with compliance).
 - [x] **I4. SQS:** visibility timeout vs a 10-minute call (cause of redelivery/duplicates), DLQ, redrive policy, retention.
 - [ ] **I5. ECS:** `stopTimeout` (max 120s on Fargate vs 10-minute calls: explain and design the drain accordingly), deployment settings, health check, autoscaling signal.
@@ -85,7 +85,7 @@ For each: explain which symptom it caused or amplified, fix it, list in order of
 - [x] **I7. IAM:** least privilege for task role and execution role. Remove wildcards.
 - [x] **I8. Logging:** CloudWatch log group retention, encryption. Log lines contain no PII.
 - [x] **I9. Alarms:** define 3–5 CloudWatch alarms (metric, threshold, why) that would page within 10 minutes of the incident.
-- [x]**I10. Cost:** monthly estimate for one lender today and for 5 lakh dials/day. Show method and assumptions.
+- [x]  **I10. Cost:** monthly estimate for one lender today and for 5 lakh dials/day. Show method and assumptions.
   Run `terraform fmt/validate`, `tfsec`/`checkov`, `hadolint` if available. Treat findings as input, not the answer.
   Commit per item: `fix(infra): <what>`
 

@@ -259,3 +259,19 @@ and clears no-attempt work without incrementing `attempts`.
 Verification: seed 1, seed 2, 3 replicas, 5%-hang, and concurrency-120 all
 report `out_of_window_dials = 0`. Latest CDR timestamps are before 19:00 in
 the five final `out/after_t4_*.json` reports.
+
+## T5: attempt accounting
+
+Root cause: `pacer/dispatcher.py` increments `borrowers.attempts` and inserts
+a `call_attempts` row before vendor invocation. A 429 and an own dispatch
+exception therefore leave attempt state that is not supported by a vendor CDR.
+
+Evidence: post-T4 baselines had `attempts_burned_without_dial` of 822 for seed
+1, 703 for seed 2, 1812 for 3 replicas, and 396 for 5%-hang in
+`out/before_t5_*.json`. The original code's 429 test increased
+`borrowers.attempts` from 0 to 1 and left an attempt row.
+
+T5 fix evidence: the dispatcher records an attempt only after a successful
+vendor return, after a vendor/carrier `TelephonyError`, or after a timeout for
+which the vendor CDR establishes a placed call. 429 and generic dispatcher
+exceptions do not increment or insert.

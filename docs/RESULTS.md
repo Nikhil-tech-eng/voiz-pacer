@@ -124,3 +124,19 @@ T4 uses exact IST `[08:00, 19:00)` boundaries and reschedules out-of-window
 work to 08:00 on the next day without incrementing borrower attempts or
 placing a vendor CDR. The 1-second dispatch allowance prevents the vendor API
 delay from turning a near-19:00 dispatch into an out-of-window CDR.
+
+## T5 before/after
+
+| Scenario | Before burned attempts | T5 burned attempts | Before `>3` CDR borrowers | T5 `>3` CDR borrowers |
+|---|---:|---:|---:|---:|
+| Seed 1 | 822 | 0 | 0 | 0 |
+| Seed 2 | 703 | 0 | 0 | 0 |
+| 3 schedulers | 1812 | 0 | 0 | 0 |
+| Hang rate 0.05 | 396 | 0 | 0 | 0 |
+
+Before values are the post-T4 reports in `out/before_t5_*.json`; T5 final
+values are in `out/after_t5_*.json`. In all four required scenarios,
+`attempts_burned_without_dial` is zero and `borrowers_over_attempt_cap` is
+zero. The focused pytest test confirms that 429 and dispatcher-owned errors
+leave DB attempts and attempt rows at zero, while successful and hung calls
+keep DB attempt counts equal to per-borrower CDR counts.
