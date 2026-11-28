@@ -2,7 +2,8 @@
 import asyncio
 import logging
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
+from typing import Optional
 
 from .clock import SimClock
 from .compliance import next_calling_window, within_calling_window
@@ -48,6 +49,9 @@ class Dispatcher:
             )
             self.slots.release()
             return
+        reservation_at = None
+        reservation_completed = False
+        vendor_started = False
         try:
             vendor_call_time = self.clock.now()
             if not within_calling_window(vendor_call_time, self.cfg):
@@ -65,7 +69,10 @@ class Dispatcher:
                 )
                 return
 
-            if not await self._wait_for_vendor_start_slot(b.id, item.owner, slot_held):
+            reservation_at = await self._wait_for_vendor_start_slot(
+                b.id, item.owner, slot_held
+            )
+            if reservation_at is None:
                 return
 
             if self.stop_event and self.stop_event.is_set():
@@ -77,6 +84,7 @@ class Dispatcher:
                 self.clock.now(),
                 self.cfg.max_attempts_per_day,
                 600,
+                reservation_at,
             ):
                 return
 
@@ -92,8 +100,9 @@ class Dispatcher:
             if self.stop_event and self.stop_event.is_set():
                 return
 
-            started = self.clock.now()
+            started = reservation_at
             log.info("dialing borrower=%s", b.id)
+            vendor_started = True
             try:
                 result = await asyncio.wait_for(
                     self.tel.dial(b.id, b.phone),
@@ -101,28 +110,43 @@ class Dispatcher:
                 )
             except asyncio.TimeoutError:
                 now = self.clock.now()
-                attempt_no, attempt_id = await self._record_placed_attempt(
-                    b.id, started
+                await self.store.complete_dial_reservation(
+                    b.id,
+                    item.owner,
+                    started,
+                    now,
+                    "timed_out",
+                    self.cfg.max_attempts_per_day,
+                    RETRYABLE | {"timed_out"},
+                    self.cfg.retry_base_minutes,
                 )
-                await self.store.finish_attempt(attempt_id, now, "timed_out")
-                at = next_attempt_at(now, attempt_no, self.cfg)
-                await self.store.schedule_retry(b.id, at, "timed_out")
+                reservation_completed = True
                 log.warning("dial timed out borrower=%s", b.id)
                 return
             except RateLimited:
+                await self.store.cancel_dial_reservation(b.id, started)
+                reservation_completed = True
                 at = next_attempt_at(self.clock.now(), b.attempts, self.cfg)
                 await self.store.schedule_retry(b.id, at, "rate_limited")
                 return
             except TelephonyError:
                 now = self.clock.now()
-                attempt_no, attempt_id = await self._record_placed_attempt(
-                    b.id, started
+                await self.store.complete_dial_reservation(
+                    b.id,
+                    item.owner,
+                    started,
+                    now,
+                    "failed",
+                    self.cfg.max_attempts_per_day,
+                    RETRYABLE,
+                    self.cfg.retry_base_minutes,
                 )
-                await self.store.finish_attempt(attempt_id, now, "failed")
-                await self._after_call(b.id, attempt_no, "failed")
+                reservation_completed = True
                 log.warning("dial failed borrower=%s", b.id)
                 return
             except Exception:
+                await self.store.cancel_dial_reservation(b.id, started)
+                reservation_completed = True
                 await self.store.schedule_retry(
                     b.id,
                     next_attempt_at(self.clock.now(), b.attempts, self.cfg),
@@ -132,13 +156,21 @@ class Dispatcher:
                 return
 
             self.last_successful_dial = time.monotonic()
-            attempt_no, attempt_id = await self._record_placed_attempt(
-                b.id, started
+            await self.store.complete_dial_reservation(
+                b.id,
+                item.owner,
+                started,
+                self.clock.now(),
+                result.outcome,
+                self.cfg.max_attempts_per_day,
+                RETRYABLE,
+                self.cfg.retry_base_minutes,
             )
-            await self.store.finish_attempt(attempt_id, self.clock.now(), result.outcome)
-            await self._after_call(b.id, attempt_no, result.outcome)
+            reservation_completed = True
             log.info("call ended borrower=%s outcome=%s", b.id, result.outcome)
         finally:
+            if reservation_at and not reservation_completed and not vendor_started:
+                await self.store.cancel_dial_reservation(b.id, reservation_at)
             await self.store.release_if_in_progress(
                 b.id,
                 self.clock.now(),
@@ -152,7 +184,7 @@ class Dispatcher:
         borrower_id: int,
         owner: str,
         slot_held: list[bool],
-    ) -> bool:
+    ) -> Optional[datetime]:
         while True:
             call_start = self.clock.now() + timedelta(seconds=DIAL_START_GUARD_S)
             if not within_calling_window(call_start, self.cfg):
@@ -161,7 +193,7 @@ class Dispatcher:
                     next_calling_window(call_start, self.cfg),
                     owner or None,
                 )
-                return False
+                return None
 
             status, available_at = await self.store.reserve_vendor_start(
                 borrower_id,
@@ -174,15 +206,18 @@ class Dispatcher:
             if status == "reserved":
                 call_start = self.clock.now() + timedelta(seconds=DIAL_START_GUARD_S)
                 if not within_calling_window(call_start, self.cfg):
+                    await self.store.cancel_dial_reservation(
+                        borrower_id, available_at
+                    )
                     await self.store.reschedule_for_window(
                         borrower_id,
                         next_calling_window(call_start, self.cfg),
                         owner or None,
                     )
-                    return False
-                return True
+                    return None
+                return available_at
             if status != "wait":
-                return False
+                return None
 
             wait_seconds = max(
                 0.0,
@@ -193,21 +228,6 @@ class Dispatcher:
             await self.clock.sleep(wait_seconds)
             await self.slots.acquire()
             slot_held[0] = True
-
-    async def _record_placed_attempt(self, borrower_id: int, started):
-        attempt_no = await self.store.increment_attempts(borrower_id)
-        attempt_id = await self.store.insert_attempt(
-            borrower_id, attempt_no, started
-        )
-        await self.store.record_dial_start(borrower_id, started)
-        return attempt_no, attempt_id
-
-    async def _after_call(self, borrower_id: int, attempt_no: int, outcome: str) -> None:
-        if outcome in RETRYABLE and attempt_no < self.cfg.max_attempts_per_day:
-            at = next_attempt_at(self.clock.now(), attempt_no, self.cfg)
-            await self.store.schedule_retry(borrower_id, at, outcome)
-        else:
-            await self.store.close(borrower_id, outcome)
 
     async def worker(self, wid: int, stop: asyncio.Event) -> None:
         self.stop_event = stop

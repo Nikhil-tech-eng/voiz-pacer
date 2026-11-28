@@ -408,3 +408,6 @@ crossing the 19:00 boundary. The single follow-up seed-1 run reports 80
 duplicates / 16 post-PTP dials and zero out-of-window dials. These aggregates
 remain nonzero, so the change is not represented as a complete campaign-level
 resolution.
+
+Overlap-call RCA (2026-11-28): `Store.reserve_vendor_start()` previously timestamped calls only after vendor completion, allowing concurrent workers past cooldown; [pacer/store.py:73](../pacer/store.py:73) now reserves timestamp/in-flight attempt atomically, and [pacer/store.py:386](../pacer/store.py:386) finalizes attempt, PTP, and lease in one transaction.
+Evidence: [tests/test_dispatcher.py:147](../tests/test_dispatcher.py:147) failed first with two calls; after the fix 38 tests pass and seed 1 / 3 replicas both show 0 duplicates and 0 post-PTP dials, with 1 late call in seed 1 and 1 attempt without CDR in replicas 3.

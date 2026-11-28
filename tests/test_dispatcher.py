@@ -114,6 +114,21 @@ class CdrRecordingTelephony:
         return CallResult("no_answer", 5)
 
 
+class BlockingFirstCallTelephony:
+    def __init__(self):
+        self.started = asyncio.Event()
+        self.release_first = asyncio.Event()
+        self.dials = []
+
+    async def dial(self, borrower_id: int, phone: str):
+        self.dials.append(borrower_id)
+        if len(self.dials) == 1:
+            self.started.set()
+            await self.release_first.wait()
+            return CallResult("ptp", 5)
+        return CallResult("no_answer", 5)
+
+
 async def _seed_claimed_borrower(clock):
     store = Store(clock)
     store.seed([{
@@ -127,6 +142,33 @@ async def _seed_claimed_borrower(clock):
     claimed = await store.claim_due(clock.now(), 3, 1, "sched-a", 660)
     assert len(claimed) == 1
     return store
+
+
+def test_two_workers_only_dial_a_borrower_once_concurrently():
+    async def go():
+        clock = SimClock(datetime(2026, 11, 24, 12, 0, tzinfo=IST), speed=1200)
+        store = await _seed_claimed_borrower(clock)
+        tel = BlockingFirstCallTelephony()
+        dispatcher = Dispatcher(
+            store,
+            asyncio.Queue(),
+            tel,
+            SlotPool(2),
+            clock,
+            PacerConfig(dial_timeout_s=600),
+        )
+        item = QueueItem(1, clock.now(), "sched-a")
+        first = asyncio.create_task(dispatcher.handle(item))
+
+        try:
+            await asyncio.wait_for(tel.started.wait(), timeout=1)
+            await asyncio.wait_for(dispatcher.handle(item), timeout=1)
+            assert tel.dials == [1]
+        finally:
+            tel.release_first.set()
+            await first
+
+    asyncio.run(go())
 
 
 def test_dispatcher_does_not_burn_attempt_on_429():
@@ -187,13 +229,23 @@ def test_concurrent_dispatchers_stay_under_vendor_start_limit():
 def test_vendor_start_reservations_share_the_configured_spacing():
     async def go():
         clock = SimClock(datetime(2026, 11, 24, 12, 0, tzinfo=IST), speed=1)
-        store = await _seed_claimed_borrower(clock)
+        store = Store(clock)
+        store.seed([{
+            "id": borrower_id,
+            "lender_id": "LENDER_A",
+            "name": "Test Borrower",
+            "phone": "9999999999",
+            "amount_due": 100,
+            "next_attempt_at": clock.now().isoformat(),
+        } for borrower_id in (1, 2)])
+        claimed = await store.claim_due(clock.now(), 3, 2, "sched-a", 660)
+        assert len(claimed) == 2
 
         first_status, first_at = await store.reserve_vendor_start(
             1, "sched-a", 3, 600, 660, 2.2
         )
         second_status, available_at = await store.reserve_vendor_start(
-            1, "sched-a", 3, 600, 660, 2.2
+            2, "sched-a", 3, 600, 660, 2.2
         )
 
         assert first_status == "reserved"
@@ -356,10 +408,21 @@ def test_dispatcher_rechecks_calling_window_after_final_store_validation():
             self.validation_finished_at = None
 
         async def pre_dial_allowed(
-            self, borrower_id, owner, now, max_attempts, cooldown_seconds
+            self,
+            borrower_id,
+            owner,
+            now,
+            max_attempts,
+            cooldown_seconds,
+            reservation_at=None,
         ):
             allowed = await super().pre_dial_allowed(
-                borrower_id, owner, now, max_attempts, cooldown_seconds
+                borrower_id,
+                owner,
+                now,
+                max_attempts,
+                cooldown_seconds,
+                reservation_at,
             )
             self.pre_dial_checked = True
             await self.clock.sleep(20)

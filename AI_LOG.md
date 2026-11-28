@@ -273,3 +273,6 @@
   missing concurrency-80 baseline as comparable; there is no saved
   `before_conc80.json`, so the report now labels concurrency 80 as final-only
   rather than inventing a before value.
+
+## 2026-11-28 - Preventing overlapping borrower dials
+- **Prompt/tools/change/evidence:** Add a failing concurrent-worker test first (observed 2 dials), atomically reserve in-flight call timestamps and persist attempt/PTP outcomes with lease release; 38 tests pass, seed 1 and 3 replicas report 0 duplicates / 0 post-PTP; review caught and corrected a `False`/`None` window-reschedule mismatch, while one late seed-1 dial and one replicas-3 burned attempt remain.

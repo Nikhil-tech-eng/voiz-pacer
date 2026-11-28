@@ -7,7 +7,7 @@ Timestamps are stored as ISO-8601 strings in IST.
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
 from .clock import SimClock
 
@@ -120,6 +120,13 @@ class Store:
             ).isoformat():
                 self.db.commit()
                 return "blocked", now
+            active_call = self.db.execute(
+                "SELECT 1 FROM call_attempts WHERE borrower_id = ? AND ended_at IS NULL",
+                (borrower_id,),
+            ).fetchone()
+            if active_call:
+                self.db.commit()
+                return "blocked", now
 
             row = self.db.execute(
                 "SELECT last_reserved_at FROM vendor_start_limiter WHERE id = 1"
@@ -159,6 +166,16 @@ class Store:
                         now_text,
                     ),
                 )
+            attempt_no = borrower["attempts"] + 1
+            self.db.execute(
+                "UPDATE borrowers SET last_dial_started_at = ? WHERE id = ?",
+                (now_text, borrower_id),
+            )
+            self.db.execute(
+                "INSERT INTO call_attempts (borrower_id, attempt_no, started_at)"
+                " VALUES (?, ?, ?)",
+                (borrower_id, attempt_no, now_text),
+            )
             self.db.commit()
             return "reserved", now
         except Exception:
@@ -287,6 +304,7 @@ class Store:
         now: datetime,
         max_attempts: int,
         cooldown_seconds: int,
+        reservation_at: Optional[datetime] = None,
     ) -> bool:
         await self._rt()
         now_text = now.isoformat()
@@ -312,7 +330,17 @@ class Store:
             if row["attempts"] >= max_attempts:
                 self.db.commit()
                 return False
-            if row["last_dial_started_at"] and row["last_dial_started_at"] > cutoff_text:
+            if reservation_at:
+                reservation_text = reservation_at.isoformat()
+                active_reservation = self.db.execute(
+                    "SELECT 1 FROM call_attempts WHERE borrower_id = ?"
+                    " AND started_at = ? AND ended_at IS NULL",
+                    (borrower_id, reservation_text),
+                ).fetchone()
+                if row["last_dial_started_at"] != reservation_text or not active_reservation:
+                    self.db.commit()
+                    return False
+            elif row["last_dial_started_at"] and row["last_dial_started_at"] > cutoff_text:
                 self.db.commit()
                 return False
             if owner:
@@ -327,6 +355,90 @@ class Store:
 
             self.db.commit()
             return True
+        except Exception:
+            self.db.rollback()
+            raise
+
+    async def cancel_dial_reservation(
+        self,
+        borrower_id: int,
+        started_at: datetime,
+    ) -> None:
+        await self._rt()
+        started_text = started_at.isoformat()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.execute(
+                "DELETE FROM call_attempts WHERE borrower_id = ?"
+                " AND started_at = ? AND ended_at IS NULL",
+                (borrower_id, started_text),
+            )
+            self.db.execute(
+                "UPDATE borrowers SET last_dial_started_at = NULL"
+                " WHERE id = ? AND last_dial_started_at = ?",
+                (borrower_id, started_text),
+            )
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+    async def complete_dial_reservation(
+        self,
+        borrower_id: int,
+        owner: str,
+        started_at: datetime,
+        ended_at: datetime,
+        outcome: str,
+        max_attempts: int,
+        retryable_outcomes: Set[str],
+        retry_base_minutes: int,
+    ) -> int:
+        await self._rt()
+        started_text = started_at.isoformat()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            borrower = self.db.execute(
+                "SELECT status, attempts, claim_owner FROM borrowers WHERE id = ?",
+                (borrower_id,),
+            ).fetchone()
+            attempt = self.db.execute(
+                "SELECT id, attempt_no FROM call_attempts WHERE borrower_id = ?"
+                " AND started_at = ? AND ended_at IS NULL",
+                (borrower_id, started_text),
+            ).fetchone()
+            if not borrower or not attempt:
+                raise RuntimeError("active dial reservation not found")
+            if borrower["status"] != "in_progress" or (
+                owner and borrower["claim_owner"] != owner
+            ):
+                raise RuntimeError("dial reservation lease is no longer owned")
+
+            attempt_no = attempt["attempt_no"]
+            retry = outcome in retryable_outcomes and attempt_no < max_attempts
+            next_attempt = (
+                ended_at + timedelta(minutes=retry_base_minutes * max(attempt_no, 1))
+                if retry
+                else None
+            )
+            self.db.execute(
+                "UPDATE call_attempts SET ended_at = ?, outcome = ? WHERE id = ?",
+                (ended_at.isoformat(), outcome, attempt["id"]),
+            )
+            self.db.execute(
+                "UPDATE borrowers SET attempts = attempts + 1, last_outcome = ?,"
+                " status = ?, next_attempt_at = COALESCE(?, next_attempt_at),"
+                " claim_owner = NULL, claim_until = NULL"
+                " WHERE id = ?",
+                (
+                    outcome,
+                    "pending" if retry else "done",
+                    next_attempt.isoformat() if next_attempt else None,
+                    borrower_id,
+                ),
+            )
+            self.db.commit()
+            return attempt_no
         except Exception:
             self.db.rollback()
             raise
@@ -422,7 +534,9 @@ class Store:
             "UPDATE borrowers SET status = 'pending', next_attempt_at = ?, last_outcome = "
             "CASE WHEN last_outcome IS NULL THEN 'timed_out' ELSE last_outcome END,"
             " claim_owner = NULL, claim_until = NULL "
-            "WHERE id = ? AND status = 'in_progress'" + owner_clause,
+            "WHERE id = ? AND status = 'in_progress'" + owner_clause
+            + " AND NOT EXISTS (SELECT 1 FROM call_attempts"
+            " WHERE call_attempts.borrower_id = borrowers.id AND ended_at IS NULL)",
             params,
         )
         self.db.commit()
