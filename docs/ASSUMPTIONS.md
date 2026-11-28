@@ -10,3 +10,12 @@
   lender compliance and legal/security.
 - Untouched baseline metrics vary with seed and wall-clock timing. Seed and
   scenario JSON files are retained for comparison.
+- The channel-capacity estimate is an idealized upper bound: it assumes all
+  40 slots remain usable and uses the configured 600-second timeout for the
+  mock's 2% hanging-call case. It is not a measured steady-state throughput
+  guarantee; observed throughput also includes slot leaks, setup/DB overhead,
+  scheduler timing, and the vendor's 30-start rolling limit.
+- A task shutdown cannot wait for the full 600-second call timeout on Fargate.
+  Safe handoff therefore depends on stopping claims and releasing/relinquishing
+  work leases so another task can reclaim unstarted work, not only extending
+  the task stop timeout.

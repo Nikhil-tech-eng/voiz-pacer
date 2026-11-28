@@ -1,22 +1,46 @@
 # Baseline Results
 
-Untouched baseline, seed 1:
+Untouched-code scenario reports. Metrics are from vendor CDRs unless they
+explicitly refer to DB state/attempts or log scanning. `Dials after PTP` is
+`dials_after_ptp` (subsequent CDRs after a PTP CDR), not PTP call count.
 
-| Metric | Untouched |
-|---|---:|
-| Dials placed | 2152 |
-| Vendor 429s | 52 |
-| PTP borrowers | 229 |
-| Dials after PTP | 282 |
-| Stuck `in_progress` | 40 |
-| Duplicate dials within 10 minutes | 106 |
-| Borrowers over attempt cap | 252 |
-| Attempts burned without dial | 44 |
-| Out-of-window dials | 0 |
-| Latest dial | 17:45:55 IST |
-| Log lines with phone numbers | 4316 |
+| Report / scenario | Dials | 429s | Dups <10m | Dials after PTP | Stuck | Attempts burned w/o CDR | Borrowers >3 CDRs | Out of window | Hour-8 dials |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [before_default.json](../out/before_default.json), default (seed 7, 2 schedulers) | 2160 | 370 | 142 | 223 | 40 | 184 | 193 | 0 | 795 |
+| [before.json](../out/before.json), independent default rerun | 2152 | 52 | 106 | 282 | 40 | 44 | 252 | 0 | 637 |
+| [before_seed2.json](../out/before_seed2.json), seed 2 | 2041 | 255 | 190 | 246 | 40 | 158 | 283 | 0 | 868 |
+| [before_replicas3.json](../out/before_replicas3.json), 3 schedulers | 1582 | 35 | 40 | 144 | 40 | 35 | 0 | 0 | 683 |
+| [before_hang05.json](../out/before_hang05.json), hang rate 0.05 | 567 | 168 | 36 | 14 | 40 | 159 | 0 | 0 | 530 |
+| [before_conc120.json](../out/before_conc120.json), concurrency/workers 120 | 5287 | 9090 | 516 | 196 | 112 | 2305 | 182 | 24 | 1633 |
+| [before_replicas1.json](../out/before_replicas1.json), one scheduler | 1594 | 123 | 63 | 144 | 40 | 113 | 0 | 14 | 728 |
 
-The saved raw baseline is [out/before.json](../out/before.json).
-Additional untouched baselines are in `out/before_seed2.json`,
-`out/before_replicas3.json`, `out/before_hang05.json`, and
-`out/before_conc120.json`.
+The one-scheduler run still has 63 duplicate CDRs within 10 minutes, so
+duplicate scheduling is not solely a multi-replica race. The scheduler fetches
+pending borrowers without claiming them; later ticks can enqueue them again
+while earlier queue entries wait. Multiple replicas add another race path.
+
+`borrowers_over_attempt_cap` counts borrowers with more than three vendor CDRs,
+not borrowers whose DB attempt counter exceeds three. 429s do not create CDRs.
+The 193 default vs 0 in the 3-scheduler report is not explained by the 429
+count; timing-dependent duplicate enqueue/dispatch is plausible but requires
+repeated same-condition runs and per-borrower tracing to establish.
+
+## Capacity interpretation
+
+The telephony mock has 30 starts per rolling 60 seconds (1,800/hour). With
+40 channels, the channel pool is the lower theoretical bound: weighted call
+occupancy is about 123 seconds using the configured 600-second timeout for
+the 2% hang case:
+`0.02*600 + 0.98*(0.05*2 + 0.10*5 + 0.45*37.5 + 0.40*240) = 123.2s`.
+That gives approximately 1,169 starts/hour for 40 continuously busy, healthy
+channels. The first-hour default report records 795; the difference is
+consistent with implementation losses and overhead, including leaked slots.
+At 120 channels, the channel-only bound exceeds 1,800/hour, so the vendor cap
+becomes binding. The conc120 run reached 1,633 dials in hour 8 but generated
+9,090 429s across the day. Thus increasing concurrency can produce close to
+2x observed first-hour throughput, but it is not safe without global rate
+limiting and dial-time compliance enforcement.
+
+The two default reports materially differ despite the same seed because the
+simulator is real-time and timing-sensitive. Keep both; do not treat one run as
+a deterministic expected value.

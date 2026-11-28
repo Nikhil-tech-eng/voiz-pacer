@@ -5,86 +5,126 @@
 The untouched campaign was run with `python -m sim.run_campaign --json out/before.json`.
 The saved report is [out/before.json](../out/before.json).
 
-| Metric | Untouched baseline |
-|---|---:|
-| Dials placed | 2152 |
-| 429 responses | 52 |
-| PTP calls | 282 |
-| Duplicates within 10 minutes | 106 |
-| Stuck `in_progress` borrowers | 40 |
-| Attempts burned without a dial | 44 |
-| Borrowers over attempt cap | 252 |
-| Out-of-window dials | 0 (default run stops before evening) |
-| Log lines containing phone numbers | 4316 |
+Saved baseline reports (metrics are CDR-based except attempts, status, and PII
+log lines):
 
-The default simulator reports 0 out-of-window dials because its latest dial was
-17:45:55. The existing `--concurrency 120` baseline proves the compliance bug:
-[out/before_conc120.json](../out/before_conc120.json) recorded 24 out-of-window
-dials and a latest dial of 19:58:47.
+| Report / scenario | Dials | 429s | Dups <10m | Dials after PTP | Stuck | Attempts burned w/o CDR | Borrowers >3 CDRs | Out of window | Hour-8 dials |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| [before_default.json](../out/before_default.json), default (seed 7, 2 schedulers) | 2160 | 370 | 142 | 223 | 40 | 184 | 193 | 0 | 795 |
+| [before.json](../out/before.json), independent default rerun | 2152 | 52 | 106 | 282 | 40 | 44 | 252 | 0 | 637 |
+| [before_seed2.json](../out/before_seed2.json), seed 2 | 2041 | 255 | 190 | 246 | 40 | 158 | 283 | 0 | 868 |
+| [before_replicas3.json](../out/before_replicas3.json), 3 schedulers | 1582 | 35 | 40 | 144 | 40 | 35 | 0 | 0 | 683 |
+| [before_hang05.json](../out/before_hang05.json), hang rate 0.05 | 567 | 168 | 36 | 14 | 40 | 159 | 0 | 0 | 530 |
+| [before_conc120.json](../out/before_conc120.json), concurrency/workers 120 | 5287 | 9090 | 516 | 196 | 112 | 2305 | 182 | 24 | 1633 |
+| [before_replicas1.json](../out/before_replicas1.json), one scheduler (isolation run) | 1594 | 123 | 63 | 144 | 40 | 113 | 0 | 14 | 728 |
+
+`dials after PTP` is the report's `dials_after_ptp` metric: the number of CDRs
+occurring after a borrower already had a PTP CDR. It is not the number of PTP
+calls or PTP borrowers.
+
+The two default reports differ materially despite the same default seed; the
+simulator is real-time and timing-sensitive. Keep both reports visible rather
+than treating one as a deterministic expected value. In particular, use
+scenario comparisons and repeated runs, not a single noisy run, for causal
+claims.
 
 ## Symptom-to-cause map
 
 | Symptom / claim | Root cause | Evidence |
 |---|---|---|
-| Three borrowers called twice within minutes | Scheduler replicas both select the same pending borrower; `fetch_due()` has no conditional/lease claim. The dispatcher only checks the already-fetched status and performs no atomic claim. | [pacer/store.py](../pacer/store.py:77) selects due rows without changing ownership. [pacer/store.py](../pacer/store.py:87) marks progress independently. [pacer/scheduler.py](../pacer/scheduler.py:38) enqueues every returned borrower. [pacer/dispatcher.py](../pacer/dispatcher.py:28) is an observed status check, not an atomic claim. Baseline: 106 duplicates in 10 minutes. |
-| A borrower is called again immediately after promise to pay | The dispatcher does not re-read or revalidate PTP state at dial time. PTP is represented only as a call outcome; no PTP guard prevents a second queued item from dialing. | [pacer/dispatcher.py](../pacer/dispatcher.py:22) fetches the borrower but only rejects `status == "in_progress"`; [pacer/store.py](../pacer/store.py:115) schedules retry without PTP-specific quarantine. Baseline: 282 PTP-follow-up dials. |
+| Three borrowers called twice within minutes | A borrower remains pending after `fetch_due()` and can be selected/enqueued again on later ticks while prior queue entries are outstanding. Multiple scheduler replicas can race on the same pending rows as a second duplication path. Dispatcher status check is not an atomic ownership claim. | [pacer/store.py](../pacer/store.py:77) selects pending due rows without claiming them. [pacer/scheduler.py](../pacer/scheduler.py:38) enqueues every returned borrower each tick, and [pacer/config.py](../pacer/config.py:19) configures batches of 200 while [pacer/config.py](../pacer/config.py:20) sets a 300-item high-watermark. Saved default queue depth reaches 697; even the one-scheduler run reaches 498 and records 63 duplicates (<10m). Thus repeat enqueueing is sufficient to cause duplicates; multi-replica races can add to them. |
+| A borrower is called again immediately after promise to pay | The dispatcher does not re-read or revalidate PTP state at dial time. PTP is represented only as a call outcome; no PTP guard prevents a second queued item from dialing. | [pacer/dispatcher.py](../pacer/dispatcher.py:22) fetches the borrower but only rejects `status == "in_progress"`; [pacer/store.py](../pacer/store.py:115) schedules retry without PTP-specific quarantine. Saved default: 223 PTP-follow-up dials; independent default rerun: 282. |
 | Calls at 19:20 and 19:41 | Enqueue-time window checking is insufficient, and the hour comparison is inclusive at 19:00. A queued item can dial after the window is closed. The conc120 run demonstrates this once throughput is sustained. | [pacer/scheduler.py](../pacer/scheduler.py:34) checks only when a scheduler tick runs. [pacer/compliance.py](../pacer/compliance.py:7) uses `now.hour <= window_end.hour`, which accepts every minute of 19:00. [pacer/dispatcher.py](../pacer/dispatcher.py) has no dial-time check. Conc120 baseline: 24 out-of-window dials, latest 19:58:47. |
-| Dials/hour fall off a cliff; queue full and 40 rows stuck | Hung/unhandled work does not release the slot or reset borrower state. Workers can also die on `TimeoutError`; `worker()` catches exceptions only around `handle()` and no `finally` exists. `in_progress` rows therefore remain stuck and the 40-slot pool is exhausted. | [pacer/dispatcher.py](../pacer/dispatcher.py:31) acquires a slot, [pacer/dispatcher.py](../pacer/dispatcher.py:45) and [pacer/dispatcher.py](../pacer/dispatcher.py:51) only release on selected paths, while [pacer/dispatcher.py](../pacer/dispatcher.py:81) logs an unhandled exception without cleanup. [pacer/telephony.py](../pacer/telephony.py:45) can hang for 3600 simulated seconds. Baseline: exactly 40 stuck rows and throughput falling from 637/hour at 08:00 to 0 at 18:00. |
-| Restart recovers for roughly two hours, then dies again | Restart recreates process-local slot state and releases no durable borrower claims/leases. It temporarily removes stuck state, but the same hung-worker path recreates it until capacity is exhausted. | [pacer/main.py](../pacer/main.py:21) constructs a new process-local slot pool; [pacer/slots.py](../pacer/slots.py:13) stores `in_use` only in memory. Baseline pattern and the 40 stuck rows reproduce the restart cycle. |
-| Borrowers show 3/3 attempts despite 0–1 rings | Attempt count and attempt-row insertion occur before the vendor call and before vendor acceptance. 429 responses and our own failures therefore burn DB attempts even though no CDR was created. | [pacer/dispatcher.py](../pacer/dispatcher.py:34) increments attempts, [pacer/dispatcher.py](../pacer/dispatcher.py:37) creates the attempt row, and only later calls the vendor at [pacer/dispatcher.py](../pacer/dispatcher.py:39). Vendor 429 semantics are defined at [pacer/telephony.py](../pacer/telephony.py:9). Baseline: 44 burned attempts and 252 borrowers over the attempt cap. |
-| GLM/LLM latency is causing lost throughput | There is no GLM call in the pacer path; the measured block occurs in slot/telephony/worker and DB state. Vendor 429, hangs, PII-heavy logging, and worker-state collapse are direct capacity factors. | [pacer/dispatcher.py](../pacer/dispatcher.py) calls only `MockTelephony.dial()` after slot acquisition. Langfuse timing is not evidence of the pacer's dial throughput bottleneck. |
-| "Raise max_concurrency to 120" | False as a safety fix. It raises only one pod's in-process channel count and not the vendor-wide start rate. It drives more 429 storms and more out-of-window dials. | [pacer/config.py](../pacer/config.py:13) defines channels; [pacer/main.py](../pacer/main.py:21) reads a pod-local environment setting. [pacer/telephony.py](../pacer/telephony.py:9) enforces a shared 30-start/60-second vendor cap. Conc120: 5287 dials, 9090 429s, 24 out-of-window dials, 2305 burned attempts, 19544 phone-bearing log lines. |
-| PII appeared in the lender audit export | Dispatcher logging records name, phone, and amount; all messages are exported to CloudWatch and no redaction/filter exists. | [pacer/dispatcher.py](../pacer/dispatcher.py:37) logs all PII fields; [pacer/dispatcher.py](../pacer/dispatcher.py:53) and [pacer/dispatcher.py](../pacer/dispatcher.py:61) add phone/outcome fields. [pacer/logging_utils.py](../pacer/logging_utils.py:9) has no redaction. Baseline: 4316 log lines with phone numbers. [logs/pacer.log](../logs/pacer.log:3) contains the reported pattern. |
-| ECS 2→6→2 tasks and health stayed green | CPU is the autoscaling signal, but it does not measure vendor starts or usable slots. Health always returns success because ECS has no application probe. Scaling therefore cannot prove dial capacity and scale-in can strand in-flight work. | [infra/main.tf](../infra/main.tf:162) scales from CPU; [infra/main.tf](../infra/main.tf:116) sets 30-second stop timeout and [infra/main.tf](../infra/main.tf:123) has `exit 0` as the health check. [pacer/main.py](../pacer/main.py) has no signal handler or drain state. |
-| 30+ calls cut off around 18:00 | ECS stop/shutdown behavior has no 10-minute call drain. A 30-second task stop timeout is incompatible with calls that may last minutes, and deployment scale-in also lacks an application-level graceful drain. | [infra/main.tf](../infra/main.tf:116) is 30 seconds. [pacer/telephony.py](../pacer/telephony.py:37) permits calls lasting 120–360 seconds, and worse hangs may last 3600 simulated seconds. [pacer/main.py](../pacer/main.py) never handles SIGTERM. |
+| Dials/hour fall off a cliff; queue full and 40 rows stuck | Hung/unhandled work does not release the slot or reset borrower state. Workers can also leave `handle()` on `TimeoutError`; cleanup is not in `finally`. `in_progress` rows therefore remain stuck and the 40-slot pool is exhausted. | [pacer/dispatcher.py](../pacer/dispatcher.py:31) acquires a slot, [pacer/dispatcher.py](../pacer/dispatcher.py:45) and [pacer/dispatcher.py](../pacer/dispatcher.py:51) only release on selected paths, while [pacer/dispatcher.py](../pacer/dispatcher.py:79) logs an unhandled exception without cleanup. [pacer/telephony.py](../pacer/telephony.py:76) can wait 3600 simulated seconds; the dispatcher timeout is 600 seconds in [pacer/config.py](../pacer/config.py:23). Saved default: 40 stuck rows and dials/hour fall from 795 at 08:00 to 7 at 18:00; the independent rerun falls from 637 to 0. Conc120 has 112 stuck rows. |
+| Restart recovers for roughly two hours, then dies again | A restart resets the process-local slot pool, which can restore local capacity, but it does not repair the missing cleanup/lease-recovery path. Do not infer that production `in_progress` database rows were cleared: RDS state should survive a task restart, and the incident provides no post-restart DB snapshot. | [pacer/main.py](../pacer/main.py:26) creates a process-local `SlotPool`; [pacer/slots.py](../pacer/slots.py:8) stores its `in_use` count in memory. The same worker cleanup defect can exhaust slots again. Production restart recovery mechanism remains unverified without task/queue/DB telemetry. |
+| Borrowers show 3/3 attempts despite 0–1 rings | Attempt count and attempt-row insertion occur before the vendor call and before vendor acceptance. 429 responses and our own failures therefore burn DB attempts even though no CDR was created. | [pacer/dispatcher.py](../pacer/dispatcher.py:33) increments attempts, [pacer/dispatcher.py](../pacer/dispatcher.py:35) creates the attempt row, and only later calls the vendor at [pacer/dispatcher.py](../pacer/dispatcher.py:41). Vendor 429 semantics are defined at [pacer/telephony.py](../pacer/telephony.py:9). Saved default: 184 attempts burned without a CDR; independent default rerun: 44. |
+| GLM p95 rose around 10:30; is it causing the throughput drop? | GLM is not a direct call in the pacer dispatch path, but the timing in the thread matters: CPU scale-out from 2 to 6 tasks was reported at about 10:15, before the GLM p95 increase. That sequence makes scaling/resource contention a possible common factor; it does not establish that GLM latency caused dial collapse. Distinguish correlation from direct dependency and compare per-task CPU, slot use, call starts, and GLM timing. | [pacer/dispatcher.py](../pacer/dispatcher.py) invokes `MockTelephony.dial()` and does not invoke an LLM. Incident timeline: ECS scale-out ~10:15; Langfuse p95 increase ~10:30. Baseline run shows falling dials and stuck slots, but cannot resolve a 15-minute production correlation. |
+| "Raise max_concurrency to 120" | More concurrency can raise throughput while channels bind, but scaling linearly past the vendor ceiling is wrong and unsafe without a shared limiter. `telephony.py` generates 2s carrier errors, 5s busy calls, 30–45s no-answers, and 120–360s connected calls; 2% can hang, while the configured dispatcher timeout caps a wait at 600s. Applying those probabilities and the timeout cap gives an approximate mean slot occupancy of 123s and a healthy 40-channel theoretical ceiling near 1,170 starts/hour, below the vendor ceiling of 1,800/hour. At 120 channels, the channel ceiling exceeds 1,800/hour, so the vendor cap binds. Observed hour 8 rises from 795 (40 channels) to 1,633 (120), but the 120 run also gets 9,090 429s across the day and 24 out-of-window calls. | [pacer/config.py](../pacer/config.py:13) sets 40 default channels, [pacer/config.py](../pacer/config.py:23) sets a 600s dial timeout, and [pacer/main.py](../pacer/main.py:21) reads a per-process concurrency setting. [pacer/telephony.py](../pacer/telephony.py:47) sets 30 starts per rolling 60s; durations/outcomes are at [pacer/telephony.py](../pacer/telephony.py:76). The idealized mean is `0.02*600 + 0.98*(0.05*2 + 0.10*5 + 0.45*37.5 + 0.40*240) = 123.2s`; this is about `40*3600/123.2 = 1,169` starts/hour before overhead. The 120-channel equivalent is about 3,507/hour, above the vendor's 1,800/hour. The estimate is an idealized bound; observed 40-channel throughput is lower due to leaks, setup/DB overhead, and scheduling. |
+| PII appeared in the lender audit export | Dispatcher logging records name, phone, and amount; all messages are exported to CloudWatch and no redaction/filter exists. | [pacer/dispatcher.py](../pacer/dispatcher.py:37) logs all PII fields; [pacer/dispatcher.py](../pacer/dispatcher.py:55) and [pacer/dispatcher.py](../pacer/dispatcher.py:61) add phone/outcome fields. [pacer/logging_utils.py](../pacer/logging_utils.py:9) has no redaction. Saved default: 4650 log lines with phone numbers; independent default rerun: 4316. [logs/pacer.log](../logs/pacer.log:3) contains the reported pattern. |
+| ECS 2→6→2 tasks and "health checks were green all day" | CPU is the autoscaling signal, but it does not measure vendor starts or usable slots. The container health command always exits successfully; green is not evidence of worker or dialing health. Scaling can also change total local channel capacity and scale-in can interrupt work. | [infra/main.tf](../infra/main.tf:162) scales from CPU; [infra/main.tf](../infra/main.tf:116) sets a 30-second stop timeout and [infra/main.tf](../infra/main.tf:125) configures `exit 0` as health check. [pacer/main.py](../pacer/main.py:20) has no signal handler or drain state. |
+| 30+ calls cut off around 18:00 | ECS stop/shutdown behavior has no lease-aware handoff. Current Fargate `stopTimeout` is 30 seconds, and even the Fargate maximum of 120 seconds cannot wait for the configured 600-second dial timeout. Drain must stop claiming, finish what fits, release unstarted leases, and let expired/released work be reclaimed; it cannot rely on waiting ten minutes in one task. | [infra/main.tf](../infra/main.tf:116) sets 30 seconds. [pacer/config.py](../pacer/config.py:23) allows a 600-second dial timeout; [pacer/main.py](../pacer/main.py:20) begins service execution without a SIGTERM handler. [pacer/telephony.py](../pacer/telephony.py:92) has connected calls lasting 120–360s and line 76's 3600s hang. |
 | RDS reachable from public internet | Database SG opens PostgreSQL to `0.0.0.0/0`, and RDS is explicitly public. | [infra/main.tf](../infra/main.tf:38) opens 5432 to all IPv4; [infra/main.tf](../infra/main.tf:58) sets `publicly_accessible = true`. |
-| Which AWS region / data residency | The deployed provider and task resources are pinned to `us-east-1` in the reviewed configuration. This is not evidence that the lender's India-only requirement is met. | [infra/main.tf](../infra/main.tf:15), [infra/main.tf](../infra/main.tf:104), and [infra/main.tf](../infra/main.tf:132) use `us-east-1`; no India-specific region or backup policy is present. |
+| Which AWS region / data residency | The deployed provider and task resources are pinned to `us-east-1` in the reviewed configuration. This is not evidence that the lender's India-only requirement is met. | [infra/main.tf](../infra/main.tf:15), [infra/main.tf](../infra/main.tf:114), and [infra/main.tf](../infra/main.tf:133) use `us-east-1`; no India-specific region or backup policy is present. |
 | CloudWatch log cost growing | The log group has no retention, so CloudWatch keeps an unbounded line history. PII-heavy per-call logs multiply the bill. | [infra/main.tf](../infra/main.tf:68) defines the log group with no `retention_in_days`; [pacer/dispatcher.py](../pacer/dispatcher.py:37) emits multiple PII-bearing lines per call. |
 
 ## Wrong or misleading INCIDENT.md claims
 
 1. **“The queue is full and nothing is stuck in the DB.”** The baseline queue is
-   large, but 40 borrowers are also stuck in `in_progress`. This is both queue
-   and durable-state evidence, not an exclusive "nothing is stuck" state.
-2. **Restart helped for about two hours.** This is consistent with recreating
-   process-local slots, but it is not a cure. The same unhandled/hung paths
-   recreate stuck state; the code has no durable lease recovery.
-3. **The Langfuse GLM latency caused lost throughput.** Not supported by the
-   call path or baseline. The Pacer has no GLM integration. The binding issue
-   is worker/slot and vendor-capacity behavior.
-4. **More concurrency means more throughput.** Only below the 30-starts/60-second
-   vendor binding; the conc120 baseline instead produced 9090 429s and did not
-   yield compliant throughput.
-5. **Calls being cut around 18:00 prove a workday/compliance bug.** The
-   18:00 cutoff likely combines autoscaling scale-in and 30-second ECS stopping
-   with long calls. It is not evidence of an application calling-window bug
-   alone.
-6. **Health checks green proves dialing is healthy.** The ECS probe executes
-   `exit 0` unconditionally, so it measures container existence only.
+   large, but 40 borrowers are also stuck in `in_progress`; these states are
+   not mutually exclusive.
+2. **The question “Is the LLM slowing calls?”** The pacer dispatch path does not
+   call an LLM, and ECS scale-out at about 10:15 preceded the reported GLM p95
+   increase at about 10:30. This weakens a direct-LLM-cause claim but does not
+   rule out a shared resource/timing relationship; the production telemetry
+   needed to prove that relationship is not included.
+3. **“More channels means more throughput” as an unqualified fix.** More
+   channels do raise observed hour-8 dials from 795 to 1,633, so the direction
+   is valid while channel capacity binds. It is not a safe linear scaling
+   strategy: 120 concurrency produces 9,090 429s and 24 out-of-window calls
+   without a global vendor limiter and dial-time compliance check.
+4. **“Health checks were green all day” as evidence of service health.** This
+   is an observed status, not proof: the ECS probe always executes `exit 0`.
+
+The reported restart recovery and 18:00 call cutoffs are observations, not
+incorrect claims; their causes remain hypotheses pending production telemetry.
 
 ## Unreported findings
 
 - **Worker exceptions are swallowed at the worker level** but borrower state and
   slots are not released.
-- **There is no SQS receive/delete acknowledgement or lease model** in the
-  stand-in queue implementation; production SQS at 60-second visibility is
-  much shorter than an up-to-10-minute call and can create redeliveries.
+- **The service entrypoint does not wire to the infrastructure's RDS or SQS.**
+  In this repository it constructs the in-memory stand-ins despite the
+  infrastructure defining external resources; [pacer/main.py](../pacer/main.py:24)
+  creates `Store(clock)` and [pacer/main.py](../pacer/main.py:25) creates an
+  `asyncio.Queue`. This is a deployment integration gap in the assessed code,
+  not evidence about the running production artifact.
+- **SQS visibility is shorter than call handling.** Production queue visibility
+  is 60 seconds versus a configured 600-second dial timeout, making
+  redelivery/duplicate work possible. Evidence: [infra/main.tf](../infra/main.tf:25)
+  sets `visibility_timeout_seconds = 60`; [pacer/config.py](../pacer/config.py:23)
+  sets `dial_timeout_s = 600`. The simulator uses an in-memory queue, so this
+  specific redelivery path is not reproduced there.
 - **Scheduler replicas have no atomic claim or deduplication key** beyond the
   shared status read, so N-replicas remains unsafe.
 - **Call counting differs between Pacer DB and vendor CDRs**: Pacer attempts
   are incremented before the vendor accepts the call.
+- **The over-attempt-cap report is CDR-based, not a count of Pacer DB attempts.**
+  [sim/report.py](../sim/report.py:35) counts borrowers with more than three
+  vendor CDRs; a vendor 429 is not a CDR, as specified by
+  [pacer/telephony.py](../pacer/telephony.py:9). The saved default report's 193
+  over-cap borrowers versus 0 in the 3-scheduler report cannot be explained by
+  429s. Duplicate enqueue/dispatch timing is a plausible contributor, but a
+  single real-time run does not establish why the counts differ: the
+  one-scheduler isolation run also has 0 over-cap borrowers despite 63
+  duplicate-within-10m CDRs. Repeat identical settings and inspect per-borrower
+  enqueue/CDR traces before attributing the difference.
 - **The compliance check has an off-by-one-hour bug**: it accepts 19:xx rather
   than only start times up to 19:00:00.
 - **Each ECS task reads its own `MAX_CONCURRENCY`** and CPU-based scaling can
   change the effective number of channels without a global trunk budget.
-- **RDS has no encryption, Multi-AZ, backups, private subnets, or deletion
-  protection** in the reviewed Terraform.
-- **Secrets are plaintext in Terraform task environment variables**, and the
-  task/execution IAM role grants `*` on `*`.
+- **RDS encryption and backups are disabled**: [infra/main.tf](../infra/main.tf:60)
+  has `storage_encrypted = false`, [infra/main.tf](../infra/main.tf:61) has
+  `backup_retention_period = 0`, and [infra/main.tf](../infra/main.tf:59) has
+  `multi_az = false`. No explicit RDS subnet group is attached; the `private_subnet_ids`
+  variable is declared at [infra/main.tf](../infra/main.tf:20) but not used by
+  the DB resource.
+- **Credentials are embedded as plaintext configuration** (the values are not
+  reproduced here): the DB password attribute is in
+  [infra/main.tf](../infra/main.tf:57), and DB/vendor values are put directly
+  into task environment variables at [infra/main.tf](../infra/main.tf:120) and
+  [infra/main.tf](../infra/main.tf:121).
+  The task policy grants `Action = "*"` and `Resource = "*"` at
+  [infra/main.tf](../infra/main.tf:92) and [infra/main.tf](../infra/main.tf:93).
 - **No log encryption or retention is defined**, and no log exclusion/PII filter
   exists.
 - **No deployment circuit breaker, autoscaling alarm, minimum healthy percent,
   or SQS backlog scaling is present**.
+- **Fargate shutdown cannot wait through a maximum-length call.** The task
+  currently has a 30-second stop   timeout at [infra/main.tf](../infra/main.tf:116);
+  Fargate's 120-second maximum is still below the 600-second application dial
+  timeout at [pacer/config.py](../pacer/config.py:23). Correct shutdown must
+  stop claiming and release/relinquish unstarted leases for later reclamation,
+  rather than depending on a 10-minute in-task drain.
 
 ## Existing test coverage gap
 
