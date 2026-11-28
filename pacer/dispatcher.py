@@ -1,8 +1,10 @@
 """Dispatcher: workers pull borrowers off the queue and place calls."""
 import asyncio
 import logging
+from datetime import timedelta
 
 from .clock import SimClock
+from .compliance import next_calling_window, within_calling_window
 from .config import PacerConfig
 from .retry import RETRYABLE, next_attempt_at
 from .scheduler import QueueItem
@@ -58,12 +60,41 @@ class Dispatcher:
                 await self.store.close(b.id, "closed")
             self.slots.release()
             return
+        dial_time = self.clock.now()
+        if not within_calling_window(dial_time, self.cfg):
+            await self.store.reschedule_for_window(
+                b.id,
+                next_calling_window(dial_time, self.cfg),
+            )
+            self.slots.release()
+            return
         try:
+            vendor_call_time = self.clock.now()
+            if not within_calling_window(vendor_call_time, self.cfg):
+                await self.store.reschedule_for_window(
+                    b.id,
+                    next_calling_window(vendor_call_time, self.cfg),
+                )
+                return
             await self.store.mark_in_progress(b.id)
-            attempt_no = await self.store.increment_attempts(b.id)
             started = self.clock.now()
+            if not within_calling_window(started, self.cfg):
+                await self.store.reschedule_for_window(
+                    b.id,
+                    next_calling_window(started, self.cfg),
+                )
+                return
+            attempt_no = await self.store.increment_attempts(b.id)
             attempt_id = await self.store.insert_attempt(b.id, attempt_no, started)
             await self.store.record_dial_start(b.id, started)
+            call_start = self.clock.now() + timedelta(seconds=1.0)
+            if not within_calling_window(call_start, self.cfg):
+                await self.store.cancel_unplaced_attempt(b.id, attempt_id)
+                await self.store.reschedule_for_window(
+                    b.id,
+                    next_calling_window(call_start, self.cfg),
+                )
+                return
 
             log.info("dialing borrower=%s name=%s phone=%s due=INR %s attempt=%d",
                      b.id, b.name, b.phone, b.amount_due, attempt_no)

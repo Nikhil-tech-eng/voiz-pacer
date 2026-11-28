@@ -61,3 +61,20 @@
   redialed.
 - The 600-second cooldown is measured from `last_dial_started_at`, shared in
   the DB, and is independent of PTP safety.
+
+## T4 assumptions
+
+- Calling-window compliance is judged by call START time. A call starting at
+  18:58 and ending at 19:04 is not treated as a breach. This interpretation
+  must be confirmed by Lender A compliance: it is an assumption, not a final
+  regulatory determination.
+- The dispatcher reserves a 1-second vendor API/dispatch allowance before
+  invoking the mock vendor, because the mock records CDR start time only after
+  a 150 ms API delay. This prevents a call admitted near 19:00 from becoming
+  an out-of-window CDR. Production vendor latency should use a measured
+  configuration value rather than this simulator assumption.
+- The exact window is `[08:00:00, 19:00:00)` in Asia/Kolkata. A call at
+  19:00:00 or later is out of window.
+- For T4, work that arrives outside the window is released back to pending and
+  rescheduled to 08:00 on the next calling day. It does not increment attempts
+  or create a placed-call attempt row.

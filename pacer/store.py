@@ -262,6 +262,16 @@ class Store:
         self.db.commit()
         return cur.lastrowid
 
+    async def cancel_unplaced_attempt(self, borrower_id: int, attempt_id: int) -> None:
+        await self._rt()
+        self.db.execute("DELETE FROM call_attempts WHERE id = ?", (attempt_id,))
+        self.db.execute(
+            "UPDATE borrowers SET attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,"
+            " last_dial_started_at = NULL WHERE id = ?",
+            (borrower_id,),
+        )
+        self.db.commit()
+
     async def finish_attempt(self, attempt_id: int, ended_at: datetime, outcome: str) -> None:
         await self._rt()
         self.db.execute(
@@ -276,6 +286,15 @@ class Store:
             "UPDATE borrowers SET status = 'pending', next_attempt_at = ?, last_outcome = ?,"
             " claim_owner = NULL, claim_until = NULL WHERE id = ?",
             (at.isoformat(), outcome, borrower_id),
+        )
+        self.db.commit()
+
+    async def reschedule_for_window(self, borrower_id: int, at: datetime) -> None:
+        await self._rt()
+        self.db.execute(
+            "UPDATE borrowers SET status = 'pending', next_attempt_at = ?,"
+            " claim_owner = NULL, claim_until = NULL WHERE id = ?",
+            (at.isoformat(), borrower_id),
         )
         self.db.commit()
 

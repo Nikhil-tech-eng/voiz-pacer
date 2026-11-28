@@ -103,3 +103,24 @@ and before vendor invocation. PTP, done/capped status, wrong/expired ownership,
 and the 10-minute dial cooldown all block dialing in the store. PTP closes the
 borrower independently of the cooldown. The campaign's required PTP metric is
 zero in seed 1, seed 2, three-replica, and 5%-hang runs.
+
+## T4 before/after
+
+| Scenario | Before out of window | T4 out of window | Before latest dial | T4 latest dial |
+|---|---:|---:|---|---|
+| Seed 1 | 460 | 0 | 19:59:27 | 18:59:56 |
+| Seed 2 | 589 | 0 | 20:00:54 | 18:59:59 |
+| 3 schedulers | 505 | 0 | 20:02:19 | 18:56:46 |
+| Hang rate 0.05 | 530 | 0 | 20:03:16 | 18:59:56 |
+| Concurrency 120 | 24 | 0 | 19:58:47 | 15:12:21 |
+
+Before values are the saved T3 scenario reports and the untouched
+`before_conc120.json` baseline. T4 final values are in
+`out/after_t4_seed1.json`, `out/after_t4_seed2.json`,
+`out/after_t4_replicas3.json`, `out/after_t4_hang05.json`, and
+`out/after_t4_concurrency120.json`.
+
+T4 uses exact IST `[08:00, 19:00)` boundaries and reschedules out-of-window
+work to 08:00 on the next day without incrementing borrower attempts or
+placing a vendor CDR. The 1-second dispatch allowance prevents the vendor API
+delay from turning a near-19:00 dispatch into an out-of-window CDR.

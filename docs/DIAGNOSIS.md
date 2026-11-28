@@ -225,3 +225,37 @@ Required fix: refresh and validate borrower state under the store transaction
 immediately before dialing. Reject if PTP is recorded, the borrower is done or
 over the attempt cap, the dial cooldown is still active, or the queue owner no
 longer holds a live claim.
+
+## T4: dial-time calling window
+
+Root cause: `pacer/scheduler.py` checks the calling window only while enqueuing
+work, and `pacer/dispatcher.py` does not check the window immediately before
+vendor invocation. Queued work can therefore wait until after 19:00. In
+addition, `pacer/compliance.py` compares only the hour and uses an inclusive
+end-hour check, so it accepts every minute from 19:00:00 through 19:59:59.
+
+Evidence: [pacer/scheduler.py](../pacer/scheduler.py:34) performs the window
+check in `tick()`, while [pacer/dispatcher.py](../pacer/dispatcher.py) invokes
+`tel.dial()` with no compliance check. [pacer/compliance.py](../pacer/compliance.py:7)
+implements `now.hour <= window_end.hour`. The untouched baseline reports
+1007 out-of-window dials and latest_dial 20:02:36 in `out/before.json`;
+the concurrency-120 baseline has 24 out-of-window dials and a latest dial at
+19:58:47. The 19:xx hour bug is therefore independently present at the
+predicate level and at the missing dial-time boundary.
+
+Required fix: use a timezone-aware instant and exact start/end times
+(`08:00:00 <= now < 19:00:00`) at the dispatcher boundary, not only at
+scheduler enqueue. Items that miss the window must be released/dropped rather
+than dialed; if they remain retryable for another calling day, this
+implementation must schedule or requeue them explicitly rather than silently
+retrying after 19:00.
+
+T4 fix evidence: `pacer/compliance.py` now normalizes timestamps to
+Asia/Kolkata and compares exact start/end times. `pacer/dispatcher.py` checks
+the estimated vendor start immediately before dispatch and reschedules work to
+08:00 the next day if it would cross 19:00. `pacer/store.py` releases the claim
+and clears no-attempt work without incrementing `attempts`.
+
+Verification: seed 1, seed 2, 3 replicas, 5%-hang, and concurrency-120 all
+report `out_of_window_dials = 0`. Latest CDR timestamps are before 19:00 in
+the five final `out/after_t4_*.json` reports.

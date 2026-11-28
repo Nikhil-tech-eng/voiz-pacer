@@ -71,3 +71,20 @@ and handled independently of the 10-minute dial cooldown. Wrong or expired
 claims, done borrowers, attempt-capped borrowers, and recent dial starts are
 also rejected before vendor invocation. PTP/done/capped rows are closed so they
 do not remain stranded on an active claim.
+
+## T4 — Calling window at dial time
+
+Candidate approaches are checking only in the scheduler, checking only an
+hour-based predicate in the dispatcher, or checking exact timezone-aware times
+at both boundaries. Scheduler-only checking misses queue delay; hour-only
+checking accepts the whole 19:xx hour and ignores exact minutes/seconds.
+
+**Chosen:** exact timezone-aware IST `[08:00:00, 19:00:00)` checking in
+`pacer/compliance.py` and immediately before vendor dispatch in
+`pacer/dispatcher.py`. Work outside the window is released to pending and
+scheduled for 08:00 on the next day through a shared store operation; it does
+not increment attempt count or create an attempt row. The dispatcher uses a
+1-second vendor API/dispatch allowance so an admitted call cannot become a
+post-19:00 CDR after the vendor round trip. This implementation treats call
+START, not call END, as the compliance event and records the lender
+confirmation requirement in `docs/ASSUMPTIONS.md`.

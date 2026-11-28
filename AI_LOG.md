@@ -119,3 +119,22 @@
   cooldown assertions were obscured by an `AttributeError` after dialing.
   Switching the test double to `CallResult("no_answer", 5)` produced two clean
   behavioral failures: the PTP and cooldown tests each observed a dial.
+
+## 2026-11-28 - T4 dial-time calling window
+
+- **Prompt/output:** Implement T4 to check the exact IST calling window at
+  dispatch, reschedule out-of-window work to 08:00 the next day, and verify
+  with seed 1, seed 2, 3 replicas, 5% hangs, and concurrency 120.
+- **Tools:** Added compliance and dispatcher pytest coverage, ran the original
+  implementation to confirm missing boundary behavior, patched compliance,
+  dispatcher, and store, ran the full suite, and saved five T4 simulation JSONs.
+- **Changed:** Added exact timezone-aware `[08:00, 19:00)` logic, next-day
+  rescheduling, attempt/attempt-row rollback for a late dispatch race, and
+  T4 diagnosis/result/decision/assumption records.
+- **Rejected:** No edit to `pacer/telephony.py` or `sim/report.py`; no
+  attempt-accounting or rate-limit fix, which remain later tasks.
+- **AI wrong/incomplete caught:** The first implementation checked the window
+  before vendor invocation but did not account for vendor API round-trip delay,
+  and several T4 runs still showed CDRs after 19:00. A 1-second dispatch
+  allowance at the final vendor-call boundary eliminated those CDRs in seed,
+  replica, hang, and concurrency-120 runs.

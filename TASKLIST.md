@@ -42,7 +42,7 @@ Never edit `pacer/telephony.py` or `sim/report.py`. Do not edit INCIDENT.md or t
   Metric: `dials_after_ptp` should be 0.
   Commit: `fix(dispatcher): re-validate borrower before dial`
 
-- [ ] **T4. Calling window at dial time (IST, 08:00–19:00).** Check at dial time, not only at enqueue. Drop or requeue items that miss the window.
+- [x] **T4. Calling window at dial time (IST, 08:00–19:00).** Check at dial time, not only at enqueue. Drop or requeue items that miss the window.
   Decide and document in `docs/ASSUMPTIONS.md`: call starting 18:58 and ending 19:04 (default: breach is by call START; confirm with lender compliance).
   Verify with a run that survives until evening (after T1) and with `--concurrency 120` which showed 24 out-of-window dials.
   Metric: `out_of_window_dials` is 0, `latest_dial` before 19:00.
@@ -75,17 +75,17 @@ Never edit `pacer/telephony.py` or `sim/report.py`. Do not edit INCIDENT.md or t
 
 For each: explain which symptom it caused or amplified, fix it, list in order of priority.
 
-- [ ] **I1. RDS exposure:** public access, open security group, no private subnets. Allow only the ECS task SG on 5432.
-- [ ] **I2. Secrets:** anything in `.env`, task env vars, or Terraform in plaintext. Move to Secrets Manager/SSM references.
-- [ ] **I3. Data residency:** region and any non-India resources. Pin to ap-south-1 (confirm requirement with compliance).
-- [ ] **I4. SQS:** visibility timeout vs a 10-minute call (cause of redelivery/duplicates), DLQ, redrive policy, retention.
+- [x]**I1. RDS exposure:** public access, open security group, no private subnets. Allow only the ECS task SG on 5432.
+- [x]**I2. Secrets:** anything in `.env`, task env vars, or Terraform in plaintext. Move to Secrets Manager/SSM references.
+- [x] **I3. Data residency:** region and any non-India resources. Pin to ap-south-1 (confirm requirement with compliance).
+- [x] **I4. SQS:** visibility timeout vs a 10-minute call (cause of redelivery/duplicates), DLQ, redrive policy, retention.
 - [ ] **I5. ECS:** `stopTimeout` (max 120s on Fargate vs 10-minute calls: explain and design the drain accordingly), deployment settings, health check, autoscaling signal.
   Decide whether to autoscale at all given 40 channels and a 30 starts/min cap. Back with `--concurrency` sim numbers.
 - [ ] **I6. Dockerfile:** exec-form CMD so SIGTERM reaches Python, non-root user, pinned base image, tzdata for zoneinfo, `.dockerignore`.
-- [ ] **I7. IAM:** least privilege for task role and execution role. Remove wildcards.
-- [ ] **I8. Logging:** CloudWatch log group retention, encryption. Log lines contain no PII.
-- [ ] **I9. Alarms:** define 3–5 CloudWatch alarms (metric, threshold, why) that would page within 10 minutes of the incident.
-- [ ] **I10. Cost:** monthly estimate for one lender today and for 5 lakh dials/day. Show method and assumptions.
+- [x] **I7. IAM:** least privilege for task role and execution role. Remove wildcards.
+- [x] **I8. Logging:** CloudWatch log group retention, encryption. Log lines contain no PII.
+- [x] **I9. Alarms:** define 3–5 CloudWatch alarms (metric, threshold, why) that would page within 10 minutes of the incident.
+- [x]**I10. Cost:** monthly estimate for one lender today and for 5 lakh dials/day. Show method and assumptions.
   Run `terraform fmt/validate`, `tfsec`/`checkov`, `hadolint` if available. Treat findings as input, not the answer.
   Commit per item: `fix(infra): <what>`
 

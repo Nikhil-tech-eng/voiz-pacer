@@ -77,6 +77,44 @@ class RecordingTelephony:
         return CallResult("no_answer", 5)
 
 
+def test_dispatcher_reschedules_outside_window_without_attempt():
+    async def go():
+        clock = SimClock(datetime(2026, 11, 24, 19, 0, tzinfo=IST), speed=1200)
+        store = Store(clock)
+        store.seed([{
+            "id": 1,
+            "lender_id": "LENDER_A",
+            "name": "Test Borrower",
+            "phone": "9999999999",
+            "amount_due": 100,
+            "next_attempt_at": clock.now().isoformat(),
+        }])
+        claimed = await store.claim_due(clock.now(), 3, 1, "sched-a", 660)
+        assert len(claimed) == 1
+
+        tel = RecordingTelephony()
+        dispatcher = Dispatcher(
+            store,
+            asyncio.Queue(),
+            tel,
+            SlotPool(1),
+            clock,
+            PacerConfig(dial_timeout_s=600),
+        )
+
+        await dispatcher.handle(QueueItem(1, clock.now(), "sched-a"))
+
+        borrower = await store.get(1)
+        assert tel.dials == []
+        assert borrower.status == "pending"
+        assert borrower.attempts == 0
+        assert datetime.fromisoformat(borrower.next_attempt_at) == datetime(
+            2026, 11, 25, 8, 0, tzinfo=IST
+        )
+
+    asyncio.run(go())
+
+
 def test_dispatcher_skips_ptp_even_outside_cooldown():
     async def go():
         clock = SimClock(datetime(2026, 11, 24, 12, 0, tzinfo=IST), speed=1200)
