@@ -76,6 +76,14 @@ No concurrency-80 baseline JSON exists, so it is final-only. Real-time simulator
 
 ## 6. Infrastructure
 
+### Infra to incident interaction
+
+- Incident-era SQS visibility was 60s against a 600s call timeout, allowing a message to reappear during a call and trigger duplicate work; current [infra/main.tf](infra/main.tf) sets 900s, with DB leases still required for correctness.
+- Incident-era 30s `stopTimeout` and no SIGTERM drain risked cutting 600s calls during scale-in; current app drains but Fargate's 120s maximum remains shorter than long calls ([docs/INFRA.md](docs/INFRA.md)).
+- The old health check was `exit 0`, so it could stay green all day without workers or dialing being healthy; current task definition probes `/health`.
+- `MAX_CONCURRENCY=40` is per task while the trunk limit is shared at 30 starts/minute, so independent tasks could collectively trigger a 429 storm; the current pacer uses a shared limiter.
+- CPU autoscaling from 2 to 6 tasks multiplied independent schedulers and amplified duplicate-claim/429 risk; scale-in without graceful drain could cut calls, so current Terraform fixes the service at two tasks and removes CPU autoscaling.
+
 **Fixed, in priority order:** RDS is private and ECS-SG-only on 5432; credentials moved to AWS-managed RDS Secrets Manager and a dedicated vendor secret; resources are pinned to `ap-south-1`; SQS visibility is 900 seconds with a DLQ, 4-day queue retention, and 14-day DLQ retention; wildcard IAM is replaced with queue/task and secret/execution permissions; CloudWatch logs use 30-day retention and a rotating KMS key; ECS is fixed at two tasks, removes CPU autoscaling, uses deployment rollback and application health, and sets `stopTimeout = 120`.
 
 **Next:** integrate RDS/SQS deployment (source currently uses SQLite/in-memory stand-ins), populate the vendor secret outside source control, enable ECS task protection or durable active-call handoff, parameterize ECR, and validate residency/backup/DR with compliance.

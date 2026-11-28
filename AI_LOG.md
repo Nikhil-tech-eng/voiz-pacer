@@ -276,3 +276,6 @@
 
 ## 2026-11-28 - Preventing overlapping borrower dials
 - **Prompt/tools/change/evidence:** Add a failing concurrent-worker test first (observed 2 dials), atomically reserve in-flight call timestamps and persist attempt/PTP outcomes with lease release; 38 tests pass, seed 1 and 3 replicas report 0 duplicates / 0 post-PTP; review caught and corrected a `False`/`None` window-reschedule mismatch, while one late seed-1 dial and one replicas-3 burned attempt remain.
+
+## 2026-11-28 - Infra incident interactions
+- **Prompt/tools/change:** Add the requested Section 6 subsection using `docs/INFRA.md` and `infra/main.tf`; recorded incident-era causes separately from current Terraform mitigations, with no tests run for this documentation-only update.
