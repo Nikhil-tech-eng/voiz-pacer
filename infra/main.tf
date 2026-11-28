@@ -31,7 +31,7 @@ resource "aws_sqs_queue" "dial_dlq" {
 
 resource "aws_sqs_queue" "dial_queue" {
   name                       = "voiz-pacer-dial-queue"
-  visibility_timeout_seconds = 660
+  visibility_timeout_seconds = 900
   message_retention_seconds  = 345600
   redrive_policy = jsonencode({
     deadLetterTargetArn = aws_sqs_queue.dial_dlq.arn
@@ -95,7 +95,7 @@ resource "aws_db_instance" "pacer" {
   publicly_accessible     = false
   multi_az                = false
   storage_encrypted       = false
-  backup_retention_period = 0
+  backup_retention_period = 14
   skip_final_snapshot     = true
   deletion_protection     = false
   vpc_security_group_ids  = [aws_security_group.db.id]
