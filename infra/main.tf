@@ -78,7 +78,7 @@ resource "aws_db_instance" "pacer" {
   allocated_storage       = 20
   db_name                 = "pacer"
   username                = "pacer_admin"
-  password                = "Pacer@2026!"
+  manage_master_user_password = true
   publicly_accessible     = false
   multi_az                = false
   storage_encrypted       = false
@@ -87,6 +87,18 @@ resource "aws_db_instance" "pacer" {
   deletion_protection     = false
   vpc_security_group_ids  = [aws_security_group.db.id]
   db_subnet_group_name    = aws_db_subnet_group.pacer.name
+}
+
+resource "aws_secretsmanager_secret" "vendor_api" {
+  name                    = "voiz-pacer/vendor-api-key"
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "vendor_api" {
+  secret_id = aws_secretsmanager_secret.vendor_api.id
+  secret_string = jsonencode({
+    VENDOR_API_KEY = "replace-at-deployment"
+  })
 }
 
 # ---------------------------------------------------------------- logs
@@ -142,9 +154,18 @@ resource "aws_ecs_task_definition" "pacer" {
     environment = [
       { name = "MAX_CONCURRENCY", value = "40" },
       { name = "RUN_SCHEDULER", value = "true" },
-      { name = "DB_URL", value = "postgresql://pacer_admin:Pacer@2026!@voiz-pacer-db:5432/pacer" },
-      { name = "VENDOR_API_KEY", value = "vbz_live_FAKE_DO_NOT_USE_8f3k2Lq9" },
+      { name = "DB_URL", value = "postgresql://pacer_admin@voiz-pacer-db:5432/pacer" },
       { name = "SQS_QUEUE_URL", value = aws_sqs_queue.dial_queue.url },
+    ]
+    secrets = [
+      {
+        name      = "DB_PASSWORD"
+        valueFrom = aws_db_instance.pacer.master_user_secret[0].secret_arn
+      },
+      {
+        name      = "VENDOR_API_KEY"
+        valueFrom = "${aws_secretsmanager_secret.vendor_api.arn}:VENDOR_API_KEY::"
+      },
     ]
     healthCheck = {
       command  = ["CMD-SHELL", "exit 0"]
