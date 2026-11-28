@@ -93,11 +93,11 @@ resource "aws_db_instance" "pacer" {
   username                = "pacer_admin"
   manage_master_user_password = true
   publicly_accessible     = false
-  multi_az                = false
-  storage_encrypted       = false
+  multi_az                = true
+  storage_encrypted       = true
   backup_retention_period = 14
   skip_final_snapshot     = true
-  deletion_protection     = false
+  deletion_protection     = true
   vpc_security_group_ids  = [aws_security_group.db.id]
   db_subnet_group_name    = aws_db_subnet_group.pacer.name
 }
