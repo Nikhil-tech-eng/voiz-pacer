@@ -262,8 +262,10 @@ resource "aws_ecs_task_definition" "pacer" {
     ]
     healthCheck = {
       command = [
-        "CMD-SHELL",
-        "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read()\"",
+        "CMD",
+        "python",
+        "-c",
+        "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read()",
       ]
       interval    = 30
       timeout     = 5
@@ -288,6 +290,14 @@ resource "aws_ecs_service" "pacer" {
   desired_count   = 2
   launch_type     = "FARGATE"
 
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
+
   network_configuration {
     subnets         = var.private_subnet_ids
     security_groups = [aws_security_group.ecs_tasks.id]
@@ -295,98 +305,72 @@ resource "aws_ecs_service" "pacer" {
   }
 }
 
-# ---------------------------------------------------------------- autoscaling
-resource "aws_appautoscaling_target" "pacer" {
-  service_namespace  = "ecs"
-  resource_id        = "service/${aws_ecs_cluster.voiz.name}/${aws_ecs_service.pacer.name}"
-  scalable_dimension = "ecs:service:DesiredCount"
-  min_capacity       = 2
-  max_capacity       = 20
+# ---------------------------------------------------------------- alarms
+resource "aws_cloudwatch_metric_alarm" "dial_queue_age" {
+  alarm_name          = "voiz-pacer-dial-queue-age"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "ApproximateAgeOfOldestMessage"
+  namespace           = "AWS/SQS"
+  period              = 60
+  statistic           = "Maximum"
+  threshold           = 300
+  alarm_description   = "Pacer dial work has waited over 5 minutes."
+  datapoints_to_alarm = 1
+  dimensions = {
+    QueueName = aws_sqs_queue.dial_queue.name
+  }
+  alarm_actions = var.alarm_topic_arn == "" ? [] : [var.alarm_topic_arn]
 }
 
-resource "aws_appautoscaling_policy" "pacer_cpu" {
-  name               = "voiz-pacer-cpu"
-  service_namespace  = aws_appautoscaling_target.pacer.service_namespace
-  resource_id        = aws_appautoscaling_target.pacer.resource_id
-  scalable_dimension = aws_appautoscaling_target.pacer.scalable_dimension
-  policy_type        = "TargetTrackingScaling"
-
-  target_tracking_scaling_policy_configuration {
-    target_value       = 50
-    scale_in_cooldown  = 60
-    scale_out_cooldown = 60
-    predefined_metric_specification {
-      predefined_metric_type = "ECSServiceAverageCPUUtilization"
-    }
+resource "aws_cloudwatch_metric_alarm" "dial_dlq" {
+  alarm_name          = "voiz-pacer-dial-dlq-not-empty"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  namespace           = "AWS/SQS"
+  period              = 60
+  statistic           = "Maximum"
+  threshold           = 0
+  alarm_description   = "Pacer dial work reached the DLQ after repeated failures."
+  datapoints_to_alarm = 1
+  dimensions = {
+    QueueName = aws_sqs_queue.dial_dlq.name
   }
+  alarm_actions = var.alarm_topic_arn == "" ? [] : [var.alarm_topic_arn]
+}
 
-  # ---------------------------------------------------------------- alarms
-  resource "aws_cloudwatch_metric_alarm" "dial_queue_age" {
-    alarm_name          = "voiz-pacer-dial-queue-age"
-    comparison_operator = "GreaterThanThreshold"
-    evaluation_periods  = 1
-    metric_name         = "ApproximateAgeOfOldestMessage"
-    namespace           = "AWS/SQS"
-    period              = 60
-    statistic           = "Maximum"
-    threshold           = 300
-    alarm_description   = "Pacer dial work has waited over 5 minutes."
-    datapoints_to_alarm = 1
-    dimensions = {
-      QueueName = aws_sqs_queue.dial_queue.name
-    }
-    alarm_actions = var.alarm_topic_arn == "" ? [] : [var.alarm_topic_arn]
+resource "aws_cloudwatch_metric_alarm" "ecs_no_capacity" {
+  alarm_name          = "voiz-pacer-running-tasks-low"
+  comparison_operator = "LessThanThreshold"
+  evaluation_periods  = 2
+  metric_name         = "RunningTaskCount"
+  namespace           = "AWS/ECS"
+  period              = 60
+  statistic           = "Minimum"
+  threshold           = 2
+  alarm_description   = "Fewer than two Pacer tasks are running."
+  datapoints_to_alarm = 2
+  dimensions = {
+    ClusterName = aws_ecs_cluster.voiz.name
+    ServiceName = aws_ecs_service.pacer.name
   }
+  alarm_actions = var.alarm_topic_arn == "" ? [] : [var.alarm_topic_arn]
+}
 
-  resource "aws_cloudwatch_metric_alarm" "dial_dlq" {
-    alarm_name          = "voiz-pacer-dial-dlq-not-empty"
-    comparison_operator = "GreaterThanThreshold"
-    evaluation_periods  = 1
-    metric_name         = "ApproximateNumberOfMessagesVisible"
-    namespace           = "AWS/SQS"
-    period              = 60
-    statistic           = "Maximum"
-    threshold           = 0
-    alarm_description   = "Pacer dial work reached the DLQ after repeated failures."
-    datapoints_to_alarm = 1
-    dimensions = {
-      QueueName = aws_sqs_queue.dial_dlq.name
-    }
-    alarm_actions = var.alarm_topic_arn == "" ? [] : [var.alarm_topic_arn]
+resource "aws_cloudwatch_metric_alarm" "rds_cpu" {
+  alarm_name          = "voiz-pacer-rds-cpu-high"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 2
+  metric_name         = "CPUUtilization"
+  namespace           = "AWS/RDS"
+  period              = 60
+  statistic           = "Average"
+  threshold           = 80
+  alarm_description   = "RDS CPU is sustained high and may delay shared claims and leases."
+  datapoints_to_alarm = 2
+  dimensions = {
+    DBInstanceIdentifier = aws_db_instance.pacer.identifier
   }
-
-  resource "aws_cloudwatch_metric_alarm" "ecs_no_capacity" {
-    alarm_name          = "voiz-pacer-running-tasks-low"
-    comparison_operator = "LessThanThreshold"
-    evaluation_periods  = 2
-    metric_name         = "RunningTaskCount"
-    namespace           = "AWS/ECS"
-    period              = 60
-    statistic           = "Minimum"
-    threshold           = 2
-    alarm_description   = "Fewer than two Pacer tasks are running."
-    datapoints_to_alarm = 2
-    dimensions = {
-      ClusterName = aws_ecs_cluster.voiz.name
-      ServiceName = aws_ecs_service.pacer.name
-    }
-    alarm_actions = var.alarm_topic_arn == "" ? [] : [var.alarm_topic_arn]
-  }
-
-  resource "aws_cloudwatch_metric_alarm" "rds_cpu" {
-    alarm_name          = "voiz-pacer-rds-cpu-high"
-    comparison_operator = "GreaterThanThreshold"
-    evaluation_periods  = 2
-    metric_name         = "CPUUtilization"
-    namespace           = "AWS/RDS"
-    period              = 60
-    statistic           = "Average"
-    threshold           = 80
-    alarm_description   = "RDS CPU is sustained high and may delay shared claims and leases."
-    datapoints_to_alarm = 2
-    dimensions = {
-      DBInstanceIdentifier = aws_db_instance.pacer.identifier
-    }
-    alarm_actions = var.alarm_topic_arn == "" ? [] : [var.alarm_topic_arn]
-  }
+  alarm_actions = var.alarm_topic_arn == "" ? [] : [var.alarm_topic_arn]
 }

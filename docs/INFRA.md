@@ -102,3 +102,6 @@ target, alarms are defined but do not route notifications.
 The scale estimate should be refined after choosing a real call-duration
 SLA, database instance size, vendor trunk count, NAT/VPC endpoints, and actual
 log volume. It is intentionally not presented as a production quote.
+
+## I5-I6 — ECS and image hardening
+- **I5:** Added ECS deployment rollback, 100/200 deployment capacity, an application `/health` check, and fixed two-task capacity with CPU autoscaling removed; addresses ineffective green health, premature scale-in call drops, and scaling beyond the vendor start cap.
