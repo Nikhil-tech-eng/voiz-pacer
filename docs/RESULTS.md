@@ -71,8 +71,9 @@ slot leakage stops.
 The 429 requeue bypass was removed, and T2's scheduler claim prevents repeated
 same-borrower enqueueing. The large reduction in duplicate CDRs is the primary
 T2 effect. The final `in_progress` counts are queue/lease state at simulation
-end and are not evidence of a worker slot leak; T8 will add graceful drain and
-lease release.
+end and are not evidence of a worker slot leak. The campaign CLI does not run
+the `main.py` signal shutdown path; T8's drain behavior is verified separately
+with a simulated SIGTERM test.
 
 ## T2 follow-up results
 
@@ -164,3 +165,32 @@ no-regression claim. A first run before increasing the T4 dispatch guard had
 one late CDR; the final authorized reports have zero out-of-window dials.
 Other metrics such as duplicates, post-PTP dials, and end-of-run in-progress
 claims remain outside T6 scope and are not represented as fixed.
+
+## T7/T8 combined verification
+
+After both changes, the full test suite passed once (33 tests), followed by
+the single requested seed-1 campaign run:
+[out/after_t7_t8_seed1.json](../out/after_t7_t8_seed1.json).
+
+| Seed-1 metric | Result |
+|---|---:|
+| Dials placed | 6,125 |
+| `log_lines_with_phone_numbers` | 0 |
+| Vendor 429s | 0 |
+| Out-of-window dials | 0 |
+| Attempts burned without a CDR | 0 |
+| Duplicate dials within 10 minutes | 211 |
+| Dials after PTP | 57 |
+| `in_progress` at campaign snapshot | 165 |
+
+The simulation verifies the requested phone-log metric; its duplicate and
+post-PTP counts are not addressed by T7/T8 and remain visible rather than
+claimed as fixed. The `in_progress` snapshot is produced by `sim.run_campaign`,
+which does not invoke `main.py`'s signal/drain path; the dedicated T8 test
+simulates SIGTERM mid-call and verifies that the call completes and queued
+work is released to `pending` without a claim owner.
+
+The application drain is configurable (default 660 seconds), but Fargate's
+maximum `stopTimeout` is 120 seconds. That platform limit is shorter than the
+600-second dial timeout, so the code/test result is not a production guarantee
+for calls that exceed the platform's forced-stop window.

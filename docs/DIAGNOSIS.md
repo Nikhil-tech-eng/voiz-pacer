@@ -348,7 +348,7 @@ the borrower name and phone are absent from dispatch records.
 
 ## T8: shutdown drain and health
 
-Root cause: [pacer/main.py](../pacer/main.py:20) starts worker and scheduler
+Original root cause: [pacer/main.py](../pacer/main.py:20) started worker and scheduler
 tasks and waits on `asyncio.gather()` at line 33, but installs no SIGTERM or
 SIGINT handlers, has no drain deadline, and never releases queued leases on
 exit. [pacer/dispatcher.py](../pacer/dispatcher.py:184) stops workers from
@@ -368,3 +368,20 @@ items, and an ECS health probe backed by worker liveness and a recent
 heartbeat/dial. Even with a 660-second application drain, the current ECS
 stop-time limit remains a deployment constraint and must be documented rather
 than represented as a guarantee.
+
+T8 installs SIGTERM/SIGINT handlers, sets a shared stop event, interrupts the
+scheduler wait, prevents workers from dialing after drain begins, waits up to
+`SHUTDOWN_TIMEOUT_S` (default 660 seconds) for active worker tasks, and
+releases queued borrower leases using their owner IDs before exit. A simulated
+SIGTERM during a delayed dial passes with the call completed and the
+still-queued borrower returned to `pending` with its lease cleared.
+`GET /health` now returns healthy only when worker tasks are alive and a
+10-second heartbeat or successful dial is no older than 30 seconds; ECS
+probes this endpoint instead of unconditional `exit 0`.
+
+The ECS definition now requests the Fargate maximum 120-second stop timeout,
+but that is still shorter than the 600-second dial timeout and the app's
+660-second drain. This code cannot guarantee completion of long calls under
+the platform's forced-stop limit; production rollout must include an ECS
+draining/task-protection or lease-handoff design, and the 120-second limit
+must not be described as a full 660-second drain.

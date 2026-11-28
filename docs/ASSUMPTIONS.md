@@ -24,6 +24,19 @@
   historical log files/exports; borrower names therefore must never be
   interpolated into log messages, and existing exports need separate
   retention/incident handling.
+- T8's application drain defaults to 660 seconds, longer than the configured
+  600-second dial timeout, and cancels/logs workers only if that deadline is
+  exceeded. This is a bounded local-process behavior, not a guarantee under
+  Fargate's 120-second maximum stop timeout; production must use task
+  protection or a durable active-call handoff to avoid forced termination.
+- T8 health is considered fresh when an in-process heartbeat (every 10
+  seconds) or a successful dial is within 30 seconds, and all worker tasks
+  remain alive. An idle campaign is healthy based on heartbeat rather than
+  requiring a recent borrower call.
+- The seed-1 campaign report is a simulator snapshot, not a shutdown test:
+  `sim.run_campaign` does not use `main.serve()` or deliver SIGTERM. Its
+  `in_progress` count must not be used to judge T8's lease-release path; the
+  dedicated lifecycle test exercises that path.
 
 ## T1 assumptions
 

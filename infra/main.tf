@@ -241,10 +241,12 @@ resource "aws_ecs_task_definition" "pacer" {
     name         = "pacer"
     image        = "123456789012.dkr.ecr.ap-south-1.amazonaws.com/voiz-pacer:latest"
     essential    = true
-    stopTimeout  = 30
+    stopTimeout  = 120
     environment = [
       { name = "MAX_CONCURRENCY", value = "40" },
       { name = "RUN_SCHEDULER", value = "true" },
+      { name = "SHUTDOWN_TIMEOUT_S", value = "660" },
+      { name = "HEALTH_PORT", value = "8080" },
       { name = "DB_URL", value = "postgresql://pacer_admin@voiz-pacer-db:5432/pacer" },
       { name = "SQS_QUEUE_URL", value = aws_sqs_queue.dial_queue.url },
     ]
@@ -259,9 +261,14 @@ resource "aws_ecs_task_definition" "pacer" {
       },
     ]
     healthCheck = {
-      command  = ["CMD-SHELL", "exit 0"]
-      interval = 30
-      retries  = 3
+      command = [
+        "CMD-SHELL",
+        "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).read()\"",
+      ]
+      interval    = 30
+      timeout     = 5
+      retries     = 3
+      startPeriod = 30
     }
     logConfiguration = {
       logDriver = "awslogs"

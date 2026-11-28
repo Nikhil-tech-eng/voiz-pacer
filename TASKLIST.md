@@ -58,11 +58,11 @@ Never edit `pacer/telephony.py` or `sim/report.py`. Do not edit INCIDENT.md or t
   Metric: `vendor_429s` near 0.
   Commit: `fix(pacer): global rate limit and 429 backoff`
 
-- [ ] **T7. PII in logs.** Log borrower ID only. Never name, phone, or amount. Add a redaction filter in `logging_utils.py` as a safety net.
+- [x] **T7. PII in logs.** Log borrower ID only. Never name, phone, or amount. Add a redaction filter in `logging_utils.py` as a safety net.
   Metric: `log_lines_with_phone_numbers` is 0.
   Commit: `fix(logging): remove PII from logs`
 
-- [ ] **T8. Graceful shutdown and real health check (`main.py`).** Handle SIGTERM: stop claiming, drain in-flight calls (up to 10 min), release unstarted leases.
+- [x] **T8. Graceful shutdown and real health check (`main.py`).** Handle SIGTERM/SIGINT: stop claiming/dequeuing, drain up to configurable 660s, release unstarted leases; health reflects worker liveness and fresh heartbeat/dial.
   Health check must reflect that workers are alive and dialing, not just that the process is up.
   Test: simulate SIGTERM mid-call, assert no dropped calls and no stranded borrowers.
   Commit: `fix(main): graceful drain and meaningful health check`

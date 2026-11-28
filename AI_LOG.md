@@ -202,9 +202,35 @@
   longer log vendor exception bodies or traceback details. Added diagnosis,
   decisions, and the historical-log assumption.
 - **Results:** Both focused T7 tests pass. Seed-1 simulator verification is
-  intentionally deferred until T8 is complete, per the request to run only
-  one seed-1 simulation after both tasks.
+  deferred during T7 and completed once after T8; combined results are
+  recorded in `docs/RESULTS.md`.
 - **AI wrong/incomplete caught:** The first dispatch-log test used `caplog`,
   but the preceding logging test installed a non-propagating `pacer` logger,
   hiding records from pytest capture. Replacing it with an isolated handler
   made the assertion independent of logger setup order.
+
+## 2026-11-28 - T8 graceful drain and health check
+
+- **Prompt/output:** Handle SIGTERM/SIGINT, stop new claims/dequeues, drain
+  active calls for a configurable 660 seconds, release queued leases, and
+  expose meaningful ECS health.
+- **Tools:** Added T8 regression tests first and confirmed failures against
+  the original entrypoint; implemented signal handling, worker/scheduler
+  drain, lease release, heartbeat health endpoint, ECS health probe, and
+  Fargate stop-time adjustment; focused T8 tests pass.
+- **Changed:** `main.py` coordinates signal-driven shutdown and serves
+  `/health`; dispatcher workers return unstarted queue items during a stop,
+  active calls are allowed to finish, and `scheduler.py` wakes promptly on
+  stop. ECS now probes the endpoint and requests its maximum 120-second
+  stop timeout. Updated diagnosis, decisions, assumptions, and task status.
+- **Results:** The full suite passes (33 tests). The one post-change seed-1
+  run placed 6,125 dials and recorded
+  `log_lines_with_phone_numbers = 0`, 0 vendor 429s, 0 out-of-window dials,
+  and 0 attempts burned without a CDR. It also reports 211 duplicate dials,
+  57 dials after PTP, and 165 in-progress rows at the simulation snapshot;
+  those are not T7/T8 fixes, and the CLI does not exercise `main.py` shutdown.
+  The dedicated SIGTERM test confirms call completion and queued-lease release.
+- **AI wrong/incomplete caught:** The first T8 test run is intentionally
+  red on the missing signal/drain/health APIs. The application drain can
+  honor 660 seconds, but Fargate cannot; the 120-second forced-stop ceiling
+  is explicitly retained as an unresolved production limitation.

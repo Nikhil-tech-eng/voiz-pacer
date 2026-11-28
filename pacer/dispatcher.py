@@ -1,6 +1,7 @@
 """Dispatcher: workers pull borrowers off the queue and place calls."""
 import asyncio
 import logging
+import time
 from datetime import timedelta
 
 from .clock import SimClock
@@ -25,6 +26,8 @@ class Dispatcher:
         self.slots = slots
         self.clock = clock
         self.cfg = cfg
+        self.stop_event = None
+        self.last_successful_dial = None
 
     async def handle(self, item: QueueItem) -> None:
         b = await self.store.get(item.borrower_id)
@@ -63,6 +66,9 @@ class Dispatcher:
                 return
 
             if not await self._wait_for_vendor_start_slot(b.id, item.owner, slot_held):
+                return
+
+            if self.stop_event and self.stop_event.is_set():
                 return
 
             started = self.clock.now()
@@ -104,6 +110,7 @@ class Dispatcher:
                 log.warning("dial failed borrower=%s", b.id)
                 return
 
+            self.last_successful_dial = time.monotonic()
             attempt_no, attempt_id = await self._record_placed_attempt(
                 b.id, started
             )
@@ -182,11 +189,16 @@ class Dispatcher:
             await self.store.close(borrower_id, outcome)
 
     async def worker(self, wid: int, stop: asyncio.Event) -> None:
+        self.stop_event = stop
         while not stop.is_set():
             try:
                 item = await asyncio.wait_for(self.queue.get(), timeout=1.0)
             except asyncio.TimeoutError:
                 continue
+            if stop.is_set():
+                self.queue.put_nowait(item)
+                self.queue.task_done()
+                return
             try:
                 await self.handle(item)
             except Exception as error:
@@ -196,3 +208,5 @@ class Dispatcher:
                     item.borrower_id,
                     type(error).__name__,
                 )
+            finally:
+                self.queue.task_done()

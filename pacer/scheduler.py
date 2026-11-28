@@ -55,4 +55,10 @@ class Scheduler:
                 await self.tick()
             except Exception:
                 log.exception("%s tick failed", self.name)
-            await self.clock.sleep(self.cfg.scheduler_tick_s)
+            try:
+                await asyncio.wait_for(
+                    stop.wait(),
+                    timeout=self.cfg.scheduler_tick_s / self.clock.speed,
+                )
+            except asyncio.TimeoutError:
+                pass

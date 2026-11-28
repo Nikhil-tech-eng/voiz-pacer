@@ -147,3 +147,24 @@ vendor payloads, and apply a logging filter/formatter that masks 10-digit
 numbers and INR amounts. This layers a testable safety net on top of
 data-minimizing log statements. The filter does not retroactively clean
 existing exports or identify arbitrary name strings.
+
+## T8 — Graceful shutdown and health
+
+Candidate shutdown approaches were immediate cancellation, waiting for all
+workers without a deadline, or stopping claims/dequeues and draining active
+work to a configurable deadline before releasing queued leases. Immediate
+cancellation can interrupt calls; an unbounded wait can prevent task
+replacement; bounded draining preserves normal calls but cannot promise
+completion after its deadline. For health, a process-only `exit 0` check is
+cheap but cannot detect dead workers, while a health endpoint can include
+worker liveness and fresh activity.
+
+**Chosen:** use the stop event to stop scheduler claims and dequeuing, allow
+active calls to complete for up to 660 seconds by default, then release
+unstarted queue items through their database leases. Expose a standard-library
+`GET /health` endpoint and make ECS probe it. The health check requires all
+worker tasks to be alive and a heartbeat or successful dial within 30 seconds.
+Fargate's 120-second maximum stop timeout remains shorter than the app drain
+and 600-second dial timeout, so this implementation documents rather than
+claims a full production guarantee; safe rollout still needs a compatible
+task-draining/lease-handoff strategy.
