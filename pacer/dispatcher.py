@@ -60,7 +60,8 @@ class Dispatcher:
             except asyncio.TimeoutError:
                 now = self.clock.now()
                 await self.store.finish_attempt(attempt_id, now, "timed_out")
-                await self.store.schedule_retry(b.id, now, "timed_out")
+                at = next_attempt_at(now, attempt_no, self.cfg)
+                await self.store.schedule_retry(b.id, at, "timed_out")
                 log.warning("dial timed out borrower=%s", b.id)
                 return
             except RateLimited:
