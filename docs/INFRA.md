@@ -75,3 +75,30 @@
 
 The optional `alarm_topic_arn` variable supplies the SNS paging target; with no
 target, alarms are defined but do not route notifications.
+
+## I10 — Monthly cost estimate
+
+### Method and assumptions
+
+- Prices are planning estimates for AWS `ap-south-1`; taxes, negotiated
+  discounts, vendor/SIP charges, NAT gateways, ECR transfer, SQS API retries,
+  and RDS I/O/backup growth are excluded.
+- ECS uses Fargate at 0.25 vCPU and 0.5 GB per task for 730 hours/month.
+- One lender “today” uses 2 tasks continuously, 2,160 starts/day, db.t3.micro
+  RDS, 20 GB storage, and 5 GB/month log ingestion.
+- 5 lakh dials/day uses 15 million starts/month. The mean 123.2-second occupied
+  call estimate from `docs/DIAGNOSIS.md` implies about 713 concurrent calls
+  if spread over 24 hours; using 40 channels per task requires at least 18 tasks.
+  Vendor cap 30 starts/min implies roughly 347 starts/min at 5 lakh/day and
+  at least 12 independent vendor trunks, so the estimate is capacity-driven,
+  not a linear extrapolation of the two-task deployment.
+- CloudWatch 30-day retention is 5 GB/month today and 100 GB/month at scale.
+
+| Scale | Formula | Estimated monthly AWS compute/data cost |
+|---|---|---|
+| One lender today | 2 ECS tasks + db.t3.micro RDS + 20 GB storage + SQS/log/KMS/ECR | **$55–$80** |
+| 5 lakh dials/day | 18–24 ECS tasks + larger RDS/SQS/logs/KMS/ECR | **$450–$750** |
+
+The scale estimate should be refined after choosing a real call-duration
+SLA, database instance size, vendor trunk count, NAT/VPC endpoints, and actual
+log volume. It is intentionally not presented as a production quote.
