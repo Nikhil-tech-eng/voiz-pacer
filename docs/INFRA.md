@@ -19,3 +19,15 @@
 - **Note:** The placeholder vendor secret must be populated outside source
   control during deployment, and the application must compose `DB_URL` with
   `DB_PASSWORD` or consume the DB secret fields directly.
+
+## I3 — Data residency
+
+- **Symptom/amplification:** `us-east-1` placement did not establish that
+  lender borrower data remained in India; region-specific records and backups
+  could be interpreted as non-compliant.
+- **Fix:** The AWS provider, ECS log configuration, and ECR image reference
+  are pinned to `ap-south-1`. Private subnets keep ECS and RDS off the public
+  internet.
+- **Compliance note:** Final data-residence approval remains with lender
+  compliance/legal. All replicas, backups, logs, and DR targets must also be
+  kept in the approved region and validated before deployment.

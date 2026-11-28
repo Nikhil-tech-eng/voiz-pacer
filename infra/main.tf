@@ -12,7 +12,7 @@ terraform {
 }
 
 provider "aws" {
-  region = "us-east-1"
+  region = "ap-south-1"
 }
 
 variable "vpc_id" { type = string }
@@ -148,7 +148,7 @@ resource "aws_ecs_task_definition" "pacer" {
 
   container_definitions = jsonencode([{
     name         = "pacer"
-    image        = "123456789012.dkr.ecr.us-east-1.amazonaws.com/voiz-pacer:latest"
+    image        = "123456789012.dkr.ecr.ap-south-1.amazonaws.com/voiz-pacer:latest"
     essential    = true
     stopTimeout  = 30
     environment = [
@@ -176,7 +176,7 @@ resource "aws_ecs_task_definition" "pacer" {
       logDriver = "awslogs"
       options = {
         awslogs-group         = aws_cloudwatch_log_group.pacer.name
-        awslogs-region        = "us-east-1"
+        awslogs-region        = "ap-south-1"
         awslogs-stream-prefix = "pacer"
       }
     }
