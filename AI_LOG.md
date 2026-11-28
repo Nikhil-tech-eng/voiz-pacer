@@ -257,3 +257,19 @@
   the intended delayed final validation. Lowering the clock speed and
   asserting that validation itself finished after 19:00 produced a true
   failing-first regression test.
+
+## 2026-11-28 - Incident report
+
+- **Prompt/output:** Write the repository root [REPORT.md](REPORT.md) from
+  the incident brief, diagnosis/decision/result/infra/assumption docs, git
+  history, and saved baseline/final JSON files. No code or simulator reruns.
+- **Tools:** Read the required docs and final/baseline JSON reports, inspect
+  recent commits and worktree status, and replace only report documentation.
+- **Changed:** Added the requested RCA, claims, decisions, before/after
+  table, infrastructure, way-forward, and known-limitations sections.
+- **Rejected:** No code changes, no infrastructure deployment, no AWS calls,
+  and no new campaign simulations.
+- **AI wrong/incomplete caught:** Initial report assembly treated the
+  missing concurrency-80 baseline as comparable; there is no saved
+  `before_conc80.json`, so the report now labels concurrency 80 as final-only
+  rather than inventing a before value.
