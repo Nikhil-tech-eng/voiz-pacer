@@ -25,7 +25,11 @@ class Dispatcher:
 
     async def handle(self, item: QueueItem) -> None:
         b = await self.store.get(item.borrower_id)
-        if b.status == "in_progress":
+        if item.owner and not await self.store.claim_is_current(
+            item.borrower_id, item.owner, self.clock.now()
+        ):
+            return
+        if not item.owner and b.status == "in_progress":
             return  # another worker already has this borrower
 
         await self.slots.acquire()
@@ -51,7 +55,6 @@ class Dispatcher:
             except RateLimited:
                 await self.store.finish_attempt(attempt_id, self.clock.now(), "rate_limited")
                 await self.store.schedule_retry(b.id, self.clock.now(), "rate_limited")
-                await self.queue.put(QueueItem(b.id, self.clock.now()))
                 return
             except TelephonyError as e:
                 now = self.clock.now()

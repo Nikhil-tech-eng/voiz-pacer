@@ -18,6 +18,7 @@ class PacerConfig:
     scheduler_tick_s: int = 60         # sim seconds between scheduler ticks
     batch_size: int = 200              # borrowers fetched per tick
     queue_high_watermark: int = 300    # stop enqueueing above this backlog
+    claim_lease_s: int = 600            # scheduler/dispatcher atomic borrower lease
 
     # --- dialing ---
     dial_timeout_s: int = 600          # hard cap on a single call (setup + conversation)

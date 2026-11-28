@@ -19,6 +19,7 @@ log = logging.getLogger("pacer.scheduler")
 class QueueItem:
     borrower_id: int
     enqueued_at: datetime
+    owner: str = ""
 
 
 class Scheduler:
@@ -35,9 +36,15 @@ class Scheduler:
             return 0
         if self.queue.qsize() >= self.cfg.queue_high_watermark:
             return 0
-        due = await self.store.fetch_due(now, self.cfg.max_attempts_per_day, self.cfg.batch_size)
+        due = await self.store.claim_due(
+            now,
+            self.cfg.max_attempts_per_day,
+            self.cfg.batch_size,
+            self.name,
+            self.cfg.claim_lease_s,
+        )
         for b in due:
-            await self.queue.put(QueueItem(b.id, now))
+            await self.queue.put(QueueItem(b.id, now, self.name))
         if due:
             log.info("%s enqueued %d borrowers (queue=%d)", self.name, len(due), self.queue.qsize())
         return len(due)

@@ -55,3 +55,24 @@
 - **AI wrong/incomplete caught:** The hang timeout diagnosis was not complete
   until a regression test showed `TimeoutError` escaping before cleanup on the
   original code. The test passed after `finally` release.
+
+## 2026-11-28 - T2 atomic scheduler lease claim
+
+- **Prompt/output:** Implement T2 using a conditional `UPDATE` lease with
+  owner and expiry, because the owner selected the cross-pod-safe option over
+  `SKIP LOCKED` and dispatcher-only dedupe.
+- **Tools:** Added concurrent-scheduler and wrong-owner pytest regressions,
+  ran them on the original code to confirm the duplicate claim failed, patched
+  Store/Scheduler/Dispatcher, ran the full suite, and ran seed 1, seed 2,
+  3-replica, and 5%-hang simulations.
+- **Changed:** Added `claim_due`, `claim_is_current`, claim owner/lease columns,
+  `QueueItem.owner`, dispatcher ownership verification, expired-lease reclaim,
+  and removal of the 429 ownerless requeue bypass. Recorded candidate fixes,
+  assumptions, diagnosis, and result evidence.
+- **Rejected:** No in-process lock and no dispatcher-only deduplication.
+- **AI wrong/incomplete caught:** The first T2 implementation left expired
+  `in_progress` leases unreclaimable because `claim_due` selected only
+  `pending` rows. The focused lease-reclaim test caught this and the SQL
+  predicate was corrected to admit expired in-progress rows. Remaining
+  duplicate CDRs in the runs are now attributed to later PTP/dial validation
+  work rather than repeated scheduler claims.

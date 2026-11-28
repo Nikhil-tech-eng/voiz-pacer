@@ -29,3 +29,14 @@
 - `finally` cleanup is local recovery for T1. It is not claimed to survive a
   process crash or provide multi-pod ownership; T2 will add atomic lease-based
   claiming.
+
+## T2 assumptions
+
+- A 600-second claim lease is used so a dispatcher call may occupy the
+  borrower for the configured vendor timeout. An expired lease is reclaimable
+  by another scheduler only after `claim_until`.
+- Scheduler ownership is a pod-name in the simulation. Production should use
+  a stable pod/task identity plus a unique claim generation or attempt lease
+  token, not an ephemeral in-process lock.
+- The atomic update is a database operation, not a Python lock or in-memory
+  queue-deduplication mechanism.

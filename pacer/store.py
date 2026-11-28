@@ -6,7 +6,7 @@ Timestamps are stored as ISO-8601 strings in IST.
 """
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional
 
 from .clock import SimClock
@@ -23,7 +23,9 @@ CREATE TABLE borrowers (
     status          TEXT NOT NULL DEFAULT 'pending',   -- pending | in_progress | done
     attempts        INTEGER NOT NULL DEFAULT 0,
     next_attempt_at TEXT NOT NULL,
-    last_outcome    TEXT
+    last_outcome    TEXT,
+    claim_owner     TEXT,
+    claim_until     TEXT
 );
 CREATE TABLE call_attempts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -47,6 +49,8 @@ class Borrower:
     attempts: int
     next_attempt_at: str
     last_outcome: Optional[str]
+    claim_owner: Optional[str] = None
+    claim_until: Optional[str] = None
 
 
 class Store:
@@ -83,11 +87,63 @@ class Store:
         ).fetchall()
         return [Borrower(**dict(r)) for r in rows]
 
+    async def claim_due(
+        self,
+        now: datetime,
+        max_attempts: int,
+        limit: int,
+        owner: str,
+        lease_seconds: int,
+    ) -> List[Borrower]:
+        await self._rt()
+        lease_until = (now + timedelta(seconds=lease_seconds)).isoformat()
+        now_text = now.isoformat()
+
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            rows = self.db.execute(
+                "SELECT * FROM borrowers WHERE"
+                " ((status = 'pending' AND (claim_owner IS NULL OR claim_until IS NULL))"
+                " OR (status = 'in_progress' AND claim_until <= ?))"
+                " AND next_attempt_at <= ? AND attempts < ?"
+                " ORDER BY next_attempt_at, id LIMIT ?",
+                (now_text, now_text, max_attempts, limit),
+            ).fetchall()
+            claimed = []
+            for row in rows:
+                cur = self.db.execute(
+                    "UPDATE borrowers SET status = 'in_progress', claim_owner = ?, claim_until = ?"
+                    " WHERE id = ? AND"
+                    " ((status = 'pending' AND (claim_owner IS NULL OR claim_until IS NULL))"
+                    " OR (status = 'in_progress' AND claim_until <= ?))",
+                    (owner, lease_until, row["id"], now_text),
+                )
+                if cur.rowcount == 1:
+                    claimed.append(Borrower(**dict(row)))
+                    claimed[-1].status = "in_progress"
+                    claimed[-1].claim_owner = owner
+                    claimed[-1].claim_until = lease_until
+            self.db.commit()
+            return claimed
+        except Exception:
+            self.db.rollback()
+            raise
+
     # ---- writes --------------------------------------------------------
     async def mark_in_progress(self, borrower_id: int) -> None:
         await self._rt()
         self.db.execute("UPDATE borrowers SET status = 'in_progress' WHERE id = ?", (borrower_id,))
         self.db.commit()
+
+    async def claim_is_current(self, borrower_id: int, owner: str, now: datetime) -> bool:
+        await self._rt()
+        row = self.db.execute(
+            "SELECT status, claim_owner, claim_until FROM borrowers WHERE id = ?",
+            (borrower_id,),
+        ).fetchone()
+        if not row or row["status"] != "in_progress" or row["claim_owner"] != owner:
+            return False
+        return bool(row["claim_until"] and row["claim_until"] > now.isoformat())
 
     async def increment_attempts(self, borrower_id: int) -> int:
         await self._rt()
@@ -115,7 +171,8 @@ class Store:
     async def schedule_retry(self, borrower_id: int, at: datetime, outcome: str) -> None:
         await self._rt()
         self.db.execute(
-            "UPDATE borrowers SET status = 'pending', next_attempt_at = ?, last_outcome = ? WHERE id = ?",
+            "UPDATE borrowers SET status = 'pending', next_attempt_at = ?, last_outcome = ?,"
+            " claim_owner = NULL, claim_until = NULL WHERE id = ?",
             (at.isoformat(), outcome, borrower_id),
         )
         self.db.commit()
@@ -124,7 +181,8 @@ class Store:
         await self._rt()
         self.db.execute(
             "UPDATE borrowers SET status = 'pending', next_attempt_at = ?, last_outcome = "
-            "CASE WHEN last_outcome IS NULL THEN 'timed_out' ELSE last_outcome END "
+            "CASE WHEN last_outcome IS NULL THEN 'timed_out' ELSE last_outcome END,"
+            " claim_owner = NULL, claim_until = NULL "
             "WHERE id = ? AND status = 'in_progress'",
             (at.isoformat(), borrower_id),
         )
@@ -133,7 +191,8 @@ class Store:
     async def close(self, borrower_id: int, outcome: str) -> None:
         await self._rt()
         self.db.execute(
-            "UPDATE borrowers SET status = 'done', last_outcome = ? WHERE id = ?",
+            "UPDATE borrowers SET status = 'done', last_outcome = ?,"
+            " claim_owner = NULL, claim_until = NULL WHERE id = ?",
             (outcome, borrower_id),
         )
         self.db.commit()

@@ -160,3 +160,25 @@ owned as `in_progress`, then releases the local slot. The store-side cleanup
 is in [pacer/store.py](../pacer/store.py). T1 verification removed
 `stuck_in_progress` in all four required reports (seed 1, seed 2, 3 schedulers,
 and 5% hangs).
+
+## T2 fix evidence
+
+The original scheduler called `fetch_due()` and enqueued all returned rows
+without changing borrower ownership. Two scheduler replicas could therefore
+return the same row, and later ticks could return it again while it remained
+pending. The original two-scheduler regression test failed with
+`sum(counts) == 2` and `queue.qsize() == 2`.
+
+[pacer/store.py](../pacer/store.py) now has `claim_due()` and a conditional
+atomic update that sets `claim_owner` and `claim_until`. It reclaims expired
+leases only after `claim_until`. [pacer/scheduler.py](../pacer/scheduler.py)
+enqueues only the rows returned by `claim_due()` and carries the owner in
+`QueueItem`. [pacer/dispatcher.py](../pacer/dispatcher.py) rejects a queue
+item unless `claim_is_current()` confirms owner and lease. The 429 branch no
+longer bypasses the scheduler by re-enqueueing an ownerless item.
+
+After T2, the two-scheduler and wrong-owner tests pass. The campaign's
+duplicate metric dropped from T1 values of 4013/2861/1858/2628 to
+20/15/5/70 in the four required T2 scenario runs. Remaining duplicates need
+the T3 PTP/dial-time revalidation and are not evidence that T2's atomic claim
+failed.

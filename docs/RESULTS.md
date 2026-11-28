@@ -58,3 +58,18 @@ T1 removes `stuck_in_progress` in all required runs and keeps throughput
 non-zero through the hang scenario. The 5% hang scenario had 10,675 dials.
 Later tasks address duplicate, PTP, window, and attempt metrics revealed once
 slot leakage stops.
+
+## T2 before/after
+
+| Scenario | T1 dials | T2 dials | T1 dup <10m | T2 dup <10m | T2 stuck |
+|---|---:|---:|---:|---:|---:|
+| Seed 1 / default | 11837 | 6109 | 4013 | 20 | 547 |
+| Seed 2 / default | 12057 | 5914 | 2861 | 15 | 560 |
+| 3 schedulers | 12420 | 4888 | 1858 | 5 | 656 |
+| Hang rate 0.05 | 11009 | 5947 | 2628 | 70 | 305 |
+
+The 429 requeue bypass was removed, and T2's scheduler claim prevents repeated
+same-borrower enqueueing. The large reduction in duplicate CDRs is the primary
+T2 effect. The final `in_progress` counts are queue/lease state at simulation
+end and are not evidence of a worker slot leak; T8 will add graceful drain and
+lease release.
