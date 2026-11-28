@@ -41,3 +41,9 @@ g. The infra first pass left `RDS backup_retention_period = 0` and an SQS visibi
 - Output: seed 2 reported 0 out-of-window dials, 0 stuck, 0 duplicates, 0 post-PTP, 6474 dials, and 45 vendor 429s. Concurrency 120 reported 0, 38, 0, 0, 7685, and 575 respectively.
 - Compared with saved `out/final_s2.json` and `out/final_conc120.json`, 429s rose from 17 to 45 and 383 to 575; concurrency-120 dials fell from 11721 to 7685. Source changes and the overwritten `out/before.json` were restored; the requested verification JSONs and approved two-line diagnosis were retained.
 - The first implementation still produced starts after 18:55 at concurrency 120; caught by checking `latest_dial` after each run. The later guard removed out-of-window starts in both runs but did not satisfy the no-regression condition.
+
+## 2026-11-28: README guide
+
+- Prompt: make a proper README for the VOIZ Pacer repository.
+- Output: rewrote `README.md` with setup instructions for Windows/macOS/Linux, simulator and test commands, CLI defaults, service/container usage, architecture context, repository map, and safety boundaries.
+- No implementation changes or tests were needed; verified command defaults against the CLI and service entrypoint.
