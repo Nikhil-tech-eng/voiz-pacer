@@ -44,3 +44,17 @@ limiting and dial-time compliance enforcement.
 The two default reports materially differ despite the same seed because the
 simulator is real-time and timing-sensitive. Keep both; do not treat one run as
 a deterministic expected value.
+
+## T1 before/after
+
+| Scenario | Before dials | T1 dials | Before stuck | T1 stuck |
+|---|---:|---:|---:|---:|
+| Seed 1 / default | 1580 | 11837 | 40 | 0 |
+| Seed 2 / default | 2041 | 12057 | 40 | 0 |
+| 3 schedulers | 1582 | 12420 | 40 | 0 |
+| Hang rate 0.05 | 567 | 10675 | 40 | 0 |
+
+T1 removes `stuck_in_progress` in all required runs and keeps throughput
+non-zero through the hang scenario. The 5% hang scenario had 10,675 dials.
+Later tasks address duplicate, PTP, window, and attempt metrics revealed once
+slot leakage stops.

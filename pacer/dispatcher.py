@@ -29,36 +29,43 @@ class Dispatcher:
             return  # another worker already has this borrower
 
         await self.slots.acquire()
-        await self.store.mark_in_progress(b.id)
-        attempt_no = await self.store.increment_attempts(b.id)
-        started = self.clock.now()
-        attempt_id = await self.store.insert_attempt(b.id, attempt_no, started)
-
-        log.info("dialing borrower=%s name=%s phone=%s due=INR %s attempt=%d",
-                 b.id, b.name, b.phone, b.amount_due, attempt_no)
         try:
-            result = await asyncio.wait_for(
-                self.tel.dial(b.id, b.phone),
-                timeout=self.cfg.dial_timeout_s / self.clock.speed,
-            )
-        except RateLimited:
-            self.slots.release()
-            await self.store.finish_attempt(attempt_id, self.clock.now(), "rate_limited")
-            await self.store.schedule_retry(b.id, self.clock.now(), "rate_limited")
-            await self.queue.put(QueueItem(b.id, self.clock.now()))
-            return
-        except TelephonyError as e:
-            self.slots.release()
-            now = self.clock.now()
-            await self.store.finish_attempt(attempt_id, now, "failed")
-            await self._after_call(b.id, attempt_no, "failed")
-            log.warning("dial failed borrower=%s phone=%s err=%s", b.id, b.phone, e)
-            return
+            await self.store.mark_in_progress(b.id)
+            attempt_no = await self.store.increment_attempts(b.id)
+            started = self.clock.now()
+            attempt_id = await self.store.insert_attempt(b.id, attempt_no, started)
 
-        self.slots.release()
-        await self.store.finish_attempt(attempt_id, self.clock.now(), result.outcome)
-        await self._after_call(b.id, attempt_no, result.outcome)
-        log.info("call ended borrower=%s phone=%s outcome=%s", b.id, b.phone, result.outcome)
+            log.info("dialing borrower=%s name=%s phone=%s due=INR %s attempt=%d",
+                     b.id, b.name, b.phone, b.amount_due, attempt_no)
+            try:
+                result = await asyncio.wait_for(
+                    self.tel.dial(b.id, b.phone),
+                    timeout=self.cfg.dial_timeout_s / self.clock.speed,
+                )
+            except asyncio.TimeoutError:
+                now = self.clock.now()
+                await self.store.finish_attempt(attempt_id, now, "timed_out")
+                await self.store.schedule_retry(b.id, now, "timed_out")
+                log.warning("dial timed out borrower=%s", b.id)
+                return
+            except RateLimited:
+                await self.store.finish_attempt(attempt_id, self.clock.now(), "rate_limited")
+                await self.store.schedule_retry(b.id, self.clock.now(), "rate_limited")
+                await self.queue.put(QueueItem(b.id, self.clock.now()))
+                return
+            except TelephonyError as e:
+                now = self.clock.now()
+                await self.store.finish_attempt(attempt_id, now, "failed")
+                await self._after_call(b.id, attempt_no, "failed")
+                log.warning("dial failed borrower=%s err=%s", b.id, e)
+                return
+
+            await self.store.finish_attempt(attempt_id, self.clock.now(), result.outcome)
+            await self._after_call(b.id, attempt_no, result.outcome)
+            log.info("call ended borrower=%s outcome=%s", b.id, result.outcome)
+        finally:
+            await self.store.release_if_in_progress(b.id, self.clock.now())
+            self.slots.release()
 
     async def _after_call(self, borrower_id: int, attempt_no: int, outcome: str) -> None:
         if outcome in RETRYABLE and attempt_no < self.cfg.max_attempts_per_day:

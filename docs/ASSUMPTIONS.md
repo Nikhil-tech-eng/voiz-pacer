@@ -19,3 +19,13 @@
   Safe handoff therefore depends on stopping claims and releasing/relinquishing
   work leases so another task can reclaim unstarted work, not only extending
   the task stop timeout.
+
+## T1 assumptions
+
+- A timed-out vendor call is handled as an incomplete call and resets the
+  borrower to `pending` for later retry. This does not decide whether that
+  timeout burns or counts an attempt; vendor/attempt accounting is handled in
+  T5.
+- `finally` cleanup is local recovery for T1. It is not claimed to survive a
+  process crash or provide multi-pod ownership; T2 will add atomic lease-based
+  claiming.

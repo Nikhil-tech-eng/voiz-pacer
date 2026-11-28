@@ -137,7 +137,26 @@ predicate, and in-process slot acquisition/release:
 - [test_slots.py](../tests/test_slots.py) checks acquire/release under one
   process.
 
-There is no dispatcher test, no scheduler multi-replica test, no vendor 429/CDR
-reconciliation test, no hanging-call test, no PTP revalidation test, no
-SIGTERM/drain test, and no health/log/infra test. Passing tests therefore do not
-demonstrate that the campaign is safe.
+There was no hanging-call dispatcher test; T1 adds that coverage. Remaining
+gaps are scheduler multi-replica tests, vendor 429/CDR reconciliation tests,
+PTP revalidation, SIGTERM/drain, and health/log/infra tests. Passing tests
+therefore do not yet demonstrate that the campaign is safe.
+
+## T1 fix evidence
+
+The hung-call root cause was [pacer/dispatcher.py](../pacer/dispatcher.py:31),
+where the slot was acquired and borrower marked `in_progress` before the
+vendor call, but only success and selected error branches released them.
+An `asyncio.TimeoutError` escaped `handle()` and left both records in use.
+
+The original code failed a new [tests/test_dispatcher.py](../tests/test_dispatcher.py)
+hung-call test with `TimeoutError`; the slot remained in use and the borrower
+status remained `in_progress`. After the fix, the test passes and asserts
+`slots.free == 1` and `status == "pending"`.
+
+The fix in [pacer/dispatcher.py](../pacer/dispatcher.py) applies
+`asyncio.wait_for` and a `finally` cleanup that resets only a borrower still
+owned as `in_progress`, then releases the local slot. The store-side cleanup
+is in [pacer/store.py](../pacer/store.py). T1 verification removed
+`stuck_in_progress` in all four required reports (seed 1, seed 2, 3 schedulers,
+and 5% hangs).

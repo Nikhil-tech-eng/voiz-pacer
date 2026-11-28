@@ -38,3 +38,20 @@
   channel-limited 40-channel estimate; however, the 120 run also has 9,090
   429s. The corrected write-up keeps both default reports because the
   real-time simulator varies materially between runs.
+
+## 2026-11-28 - T1 slot leaks and worker cleanup
+
+- **Prompt/output:** Implement T1 with the chosen per-call timeout plus
+  `finally` cleanup. The user chose this over lease-only and both-now; lease
+  expiry remains for T2.
+- **Tools:** Read dispatcher/store/clock/config context, add a hung-call pytest
+  regression, run the original test to show failure, patch the dispatcher/store,
+  run the full suite, and run seed 1, seed 2, 3-replica, and 5%-hang simulations.
+- **Changed:** Added timeout handling and conditional borrower reset plus slot
+  release in `finally`; marked T1 complete; recorded candidate fixes and T1
+  assumptions/results; saved `out/after_t1_*` reports.
+- **Rejected:** No multi-pod atomic lease implementation in T1; that belongs
+  to T2. No scheduler or compliance fixes in T1.
+- **AI wrong/incomplete caught:** The hang timeout diagnosis was not complete
+  until a regression test showed `TimeoutError` escaping before cleanup on the
+  original code. The test passed after `finally` release.

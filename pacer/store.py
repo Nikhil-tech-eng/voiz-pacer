@@ -120,6 +120,16 @@ class Store:
         )
         self.db.commit()
 
+    async def release_if_in_progress(self, borrower_id: int, at: datetime) -> None:
+        await self._rt()
+        self.db.execute(
+            "UPDATE borrowers SET status = 'pending', next_attempt_at = ?, last_outcome = "
+            "CASE WHEN last_outcome IS NULL THEN 'timed_out' ELSE last_outcome END "
+            "WHERE id = ? AND status = 'in_progress'",
+            (at.isoformat(), borrower_id),
+        )
+        self.db.commit()
+
     async def close(self, borrower_id: int, outcome: str) -> None:
         await self._rt()
         self.db.execute(
