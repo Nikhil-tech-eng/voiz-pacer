@@ -12,18 +12,31 @@ terraform {
 }
 
 provider "aws" {
-  region = "us-east-1"
+  region = "ap-south-1"
 }
 
 variable "vpc_id" { type = string }
 variable "public_subnet_ids" { type = list(string) }
 variable "private_subnet_ids" { type = list(string) }
+variable "alarm_topic_arn" {
+  type    = string
+  default = ""
+}
 
 # ---------------------------------------------------------------- queue
+resource "aws_sqs_queue" "dial_dlq" {
+  name                      = "voiz-pacer-dial-dlq"
+  message_retention_seconds = 1209600
+}
+
 resource "aws_sqs_queue" "dial_queue" {
   name                       = "voiz-pacer-dial-queue"
-  visibility_timeout_seconds = 60
+  visibility_timeout_seconds = 660
   message_retention_seconds  = 345600
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.dial_dlq.arn
+    maxReceiveCount     = 3
+  })
 }
 
 # ---------------------------------------------------------------- database
@@ -35,7 +48,26 @@ resource "aws_security_group" "db" {
     from_port   = 5432
     to_port     = 5432
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    security_groups = [aws_security_group.ecs_tasks.id]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["10.0.0.0/8"]
+  }
+}
+
+resource "aws_security_group" "ecs_tasks" {
+  name   = "voiz-pacer-ecs-tasks"
+  vpc_id = var.vpc_id
+
+  ingress {
+    from_port   = 8080
+    to_port     = 8080
+    protocol    = "tcp"
+    cidr_blocks = ["10.0.0.0/8"]
   }
 
   egress {
@@ -46,6 +78,11 @@ resource "aws_security_group" "db" {
   }
 }
 
+resource "aws_db_subnet_group" "pacer" {
+  name       = "voiz-pacer-db"
+  subnet_ids = var.private_subnet_ids
+}
+
 resource "aws_db_instance" "pacer" {
   identifier              = "voiz-pacer-db"
   engine                  = "postgres"
@@ -54,19 +91,45 @@ resource "aws_db_instance" "pacer" {
   allocated_storage       = 20
   db_name                 = "pacer"
   username                = "pacer_admin"
-  password                = "Pacer@2026!"
-  publicly_accessible     = true
+  manage_master_user_password = true
+  publicly_accessible     = false
   multi_az                = false
   storage_encrypted       = false
   backup_retention_period = 0
   skip_final_snapshot     = true
   deletion_protection     = false
   vpc_security_group_ids  = [aws_security_group.db.id]
+  db_subnet_group_name    = aws_db_subnet_group.pacer.name
+}
+
+resource "aws_secretsmanager_secret" "vendor_api" {
+  name                    = "voiz-pacer/vendor-api-key"
+  recovery_window_in_days = 7
+}
+
+resource "aws_secretsmanager_secret_version" "vendor_api" {
+  secret_id = aws_secretsmanager_secret.vendor_api.id
+  secret_string = jsonencode({
+    VENDOR_API_KEY = "replace-at-deployment"
+  })
 }
 
 # ---------------------------------------------------------------- logs
+resource "aws_kms_key" "pacer_logs" {
+  description             = "VOIZ pacer CloudWatch log encryption"
+  deletion_window_in_days = 30
+  enable_key_rotation     = true
+}
+
+resource "aws_kms_alias" "pacer_logs" {
+  name          = "alias/voiz-pacer-logs"
+  target_key_id = aws_kms_key.pacer_logs.key_id
+}
+
 resource "aws_cloudwatch_log_group" "pacer" {
-  name = "/ecs/voiz-pacer"
+  name              = "/ecs/voiz-pacer"
+  retention_in_days = 30
+  kms_key_id        = aws_kms_key.pacer_logs.arn
 }
 
 # ---------------------------------------------------------------- IAM
@@ -82,16 +145,81 @@ resource "aws_iam_role" "task" {
   })
 }
 
-resource "aws_iam_role_policy" "task" {
-  name = "voiz-pacer-task"
+resource "aws_iam_role" "execution" {
+  name = "voiz-pacer-execution"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "task_sqs" {
+  name = "voiz-pacer-task-sqs"
   role = aws_iam_role.task.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
-      Action   = "*"
-      Resource = "*"
+      Action = [
+        "sqs:SendMessage",
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes",
+        "sqs:ChangeMessageVisibility",
+      ]
+      Resource = [
+        aws_sqs_queue.dial_queue.arn,
+        aws_sqs_queue.dial_dlq.arn,
+      ]
     }]
+  })
+}
+
+resource "aws_iam_role_policy" "execution" {
+  name = "voiz-pacer-execution"
+  role = aws_iam_role.execution.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "ecr:GetAuthorizationToken",
+        ]
+        Resource = "*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:GetDownloadUrlForLayer",
+          "ecr:BatchGetImage",
+        ]
+        Resource = "arn:aws:ecr:ap-south-1:*:repository/voiz-pacer"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "logs:CreateLogStream",
+          "logs:PutLogEvents",
+        ]
+        Resource = "${aws_cloudwatch_log_group.pacer.arn}:*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "secretsmanager:GetSecretValue",
+        ]
+        Resource = [
+          aws_secretsmanager_secret.vendor_api.arn,
+          aws_db_instance.pacer.master_user_secret[0].secret_arn,
+        ]
+      },
+    ]
   })
 }
 
@@ -107,19 +235,28 @@ resource "aws_ecs_task_definition" "pacer" {
   cpu                      = 256
   memory                   = 512
   task_role_arn            = aws_iam_role.task.arn
-  execution_role_arn       = aws_iam_role.task.arn
+  execution_role_arn       = aws_iam_role.execution.arn
 
   container_definitions = jsonencode([{
     name         = "pacer"
-    image        = "123456789012.dkr.ecr.us-east-1.amazonaws.com/voiz-pacer:latest"
+    image        = "123456789012.dkr.ecr.ap-south-1.amazonaws.com/voiz-pacer:latest"
     essential    = true
     stopTimeout  = 30
     environment = [
       { name = "MAX_CONCURRENCY", value = "40" },
       { name = "RUN_SCHEDULER", value = "true" },
-      { name = "DB_URL", value = "postgresql://pacer_admin:Pacer@2026!@voiz-pacer-db:5432/pacer" },
-      { name = "VENDOR_API_KEY", value = "vbz_live_FAKE_DO_NOT_USE_8f3k2Lq9" },
+      { name = "DB_URL", value = "postgresql://pacer_admin@voiz-pacer-db:5432/pacer" },
       { name = "SQS_QUEUE_URL", value = aws_sqs_queue.dial_queue.url },
+    ]
+    secrets = [
+      {
+        name      = "DB_PASSWORD"
+        valueFrom = aws_db_instance.pacer.master_user_secret[0].secret_arn
+      },
+      {
+        name      = "VENDOR_API_KEY"
+        valueFrom = "${aws_secretsmanager_secret.vendor_api.arn}:VENDOR_API_KEY::"
+      },
     ]
     healthCheck = {
       command  = ["CMD-SHELL", "exit 0"]
@@ -130,7 +267,7 @@ resource "aws_ecs_task_definition" "pacer" {
       logDriver = "awslogs"
       options = {
         awslogs-group         = aws_cloudwatch_log_group.pacer.name
-        awslogs-region        = "us-east-1"
+        awslogs-region        = "ap-south-1"
         awslogs-stream-prefix = "pacer"
       }
     }
@@ -145,8 +282,9 @@ resource "aws_ecs_service" "pacer" {
   launch_type     = "FARGATE"
 
   network_configuration {
-    subnets          = var.public_subnet_ids
-    assign_public_ip = true
+    subnets         = var.private_subnet_ids
+    security_groups = [aws_security_group.ecs_tasks.id]
+    assign_public_ip = false
   }
 }
 
@@ -173,5 +311,75 @@ resource "aws_appautoscaling_policy" "pacer_cpu" {
     predefined_metric_specification {
       predefined_metric_type = "ECSServiceAverageCPUUtilization"
     }
+  }
+
+  # ---------------------------------------------------------------- alarms
+  resource "aws_cloudwatch_metric_alarm" "dial_queue_age" {
+    alarm_name          = "voiz-pacer-dial-queue-age"
+    comparison_operator = "GreaterThanThreshold"
+    evaluation_periods  = 1
+    metric_name         = "ApproximateAgeOfOldestMessage"
+    namespace           = "AWS/SQS"
+    period              = 60
+    statistic           = "Maximum"
+    threshold           = 300
+    alarm_description   = "Pacer dial work has waited over 5 minutes."
+    datapoints_to_alarm = 1
+    dimensions = {
+      QueueName = aws_sqs_queue.dial_queue.name
+    }
+    alarm_actions = var.alarm_topic_arn == "" ? [] : [var.alarm_topic_arn]
+  }
+
+  resource "aws_cloudwatch_metric_alarm" "dial_dlq" {
+    alarm_name          = "voiz-pacer-dial-dlq-not-empty"
+    comparison_operator = "GreaterThanThreshold"
+    evaluation_periods  = 1
+    metric_name         = "ApproximateNumberOfMessagesVisible"
+    namespace           = "AWS/SQS"
+    period              = 60
+    statistic           = "Maximum"
+    threshold           = 0
+    alarm_description   = "Pacer dial work reached the DLQ after repeated failures."
+    datapoints_to_alarm = 1
+    dimensions = {
+      QueueName = aws_sqs_queue.dial_dlq.name
+    }
+    alarm_actions = var.alarm_topic_arn == "" ? [] : [var.alarm_topic_arn]
+  }
+
+  resource "aws_cloudwatch_metric_alarm" "ecs_no_capacity" {
+    alarm_name          = "voiz-pacer-running-tasks-low"
+    comparison_operator = "LessThanThreshold"
+    evaluation_periods  = 2
+    metric_name         = "RunningTaskCount"
+    namespace           = "AWS/ECS"
+    period              = 60
+    statistic           = "Minimum"
+    threshold           = 2
+    alarm_description   = "Fewer than two Pacer tasks are running."
+    datapoints_to_alarm = 2
+    dimensions = {
+      ClusterName = aws_ecs_cluster.voiz.name
+      ServiceName = aws_ecs_service.pacer.name
+    }
+    alarm_actions = var.alarm_topic_arn == "" ? [] : [var.alarm_topic_arn]
+  }
+
+  resource "aws_cloudwatch_metric_alarm" "rds_cpu" {
+    alarm_name          = "voiz-pacer-rds-cpu-high"
+    comparison_operator = "GreaterThanThreshold"
+    evaluation_periods  = 2
+    metric_name         = "CPUUtilization"
+    namespace           = "AWS/RDS"
+    period              = 60
+    statistic           = "Average"
+    threshold           = 80
+    alarm_description   = "RDS CPU is sustained high and may delay shared claims and leases."
+    datapoints_to_alarm = 2
+    dimensions = {
+      DBInstanceIdentifier = aws_db_instance.pacer.identifier
+    }
+    alarm_actions = var.alarm_topic_arn == "" ? [] : [var.alarm_topic_arn]
   }
 }
