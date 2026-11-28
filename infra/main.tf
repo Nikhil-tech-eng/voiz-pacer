@@ -20,10 +20,19 @@ variable "public_subnet_ids" { type = list(string) }
 variable "private_subnet_ids" { type = list(string) }
 
 # ---------------------------------------------------------------- queue
+resource "aws_sqs_queue" "dial_dlq" {
+  name                      = "voiz-pacer-dial-dlq"
+  message_retention_seconds = 1209600
+}
+
 resource "aws_sqs_queue" "dial_queue" {
   name                       = "voiz-pacer-dial-queue"
-  visibility_timeout_seconds = 60
+  visibility_timeout_seconds = 660
   message_retention_seconds  = 345600
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.dial_dlq.arn
+    maxReceiveCount     = 3
+  })
 }
 
 # ---------------------------------------------------------------- database

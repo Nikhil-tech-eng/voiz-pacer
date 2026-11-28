@@ -31,3 +31,15 @@
 - **Compliance note:** Final data-residence approval remains with lender
   compliance/legal. All replicas, backups, logs, and DR targets must also be
   kept in the approved region and validated before deployment.
+
+## I4 — SQS redelivery and retention
+
+- **Symptom/amplification:** A 60-second visibility timeout was far below the
+  600-second dial timeout, so another consumer could receive an in-flight
+  borrower and create duplicate calls.
+- **Fix:** Visibility timeout is 660 seconds (600-second timeout plus 60-second
+  handoff margin), queue retention remains 4 days, and a DLQ retains failed
+  work for 14 days after 3 receives.
+- **Remaining:** Application leasing must still renew or release the item
+  explicitly; the 660-second timeout is a redelivery bound, not a correctness
+  mechanism.
