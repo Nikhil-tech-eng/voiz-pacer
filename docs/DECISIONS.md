@@ -132,3 +132,18 @@ dialing. Successful reservations are not refunded after a crash or local
 failure: conservative under-utilization is preferable to a cross-pod burst.
 429s still use the existing normal retry backoff; the limiter is intended to
 prevent them rather than use 429s as flow control.
+
+## T7 — PII-safe logging
+
+Candidate approaches were: remove borrower context from every log, rely on
+code review to prevent PII from being added again, or retain borrower ID for
+operations and add handler-level redaction for common phone/INR patterns.
+Removing all context makes incident tracing harder; review alone is not a
+runtime safeguard; redaction cannot reliably identify arbitrary names.
+
+**Chosen:** keep dispatcher records limited to borrower ID and non-sensitive
+status/error type, omit exception bodies and tracebacks that may contain
+vendor payloads, and apply a logging filter/formatter that masks 10-digit
+numbers and INR amounts. This layers a testable safety net on top of
+data-minimizing log statements. The filter does not retroactively clean
+existing exports or identify arbitrary name strings.

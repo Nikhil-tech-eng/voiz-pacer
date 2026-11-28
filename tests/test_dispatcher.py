@@ -1,4 +1,6 @@
 import asyncio
+import io
+import logging
 from datetime import datetime, timedelta
 
 from pacer.clock import IST, SimClock
@@ -330,6 +332,39 @@ def test_dispatcher_does_not_burn_attempt_on_own_error():
         borrower = await store.get(1)
         assert borrower.attempts == 0
         assert len(store.attempts_snapshot()) == 0
+
+    asyncio.run(go())
+
+
+def test_dispatcher_dial_log_contains_no_borrower_name_or_phone():
+    async def go():
+        clock = SimClock(datetime(2026, 11, 24, 12, 0, tzinfo=IST), speed=1200)
+        store = await _seed_claimed_borrower(clock)
+        dispatcher = Dispatcher(
+            store,
+            asyncio.Queue(),
+            RecordingTelephony(),
+            SlotPool(1),
+            clock,
+            PacerConfig(dial_timeout_s=600),
+        )
+
+        output = io.StringIO()
+        handler = logging.StreamHandler(output)
+        logger = logging.getLogger("pacer.dispatcher")
+        previous_level = logger.level
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        try:
+            await dispatcher.handle(QueueItem(1, clock.now(), "sched-a"))
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(previous_level)
+
+        logged = output.getvalue()
+        assert "borrower=1" in logged
+        assert "Test Borrower" not in logged
+        assert "9999999999" not in logged
 
     asyncio.run(go())
 

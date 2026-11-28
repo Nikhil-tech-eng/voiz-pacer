@@ -186,3 +186,25 @@
   final authorized reports show zero out-of-window CDRs.
 - **Rejected:** No edit to `pacer/telephony.py` or `sim/report.py`; no
   unapproved scenario runs.
+
+## 2026-11-28 - T7 PII-safe logging
+
+- **Prompt/output:** Remove PII from dispatcher and other pacer logs, add a
+  redaction safety net for 10-digit phone numbers and INR amounts, and verify
+  dial logs contain neither borrower name nor phone.
+- **Tools:** Inspected current logging call sites and the saved T6 seed-1
+  report; added focused redaction and dispatch-log tests; confirmed the
+  redaction test failed on the original logging setup; implemented the
+  handler filter/exception formatter and removed unsafe vendor exception
+  details; reran the focused tests.
+- **Changed:** `logging_utils.py` now redacts phone-number sequences and INR
+  amounts from log messages and formatted exceptions. Dispatcher errors no
+  longer log vendor exception bodies or traceback details. Added diagnosis,
+  decisions, and the historical-log assumption.
+- **Results:** Both focused T7 tests pass. Seed-1 simulator verification is
+  intentionally deferred until T8 is complete, per the request to run only
+  one seed-1 simulation after both tasks.
+- **AI wrong/incomplete caught:** The first dispatch-log test used `caplog`,
+  but the preceding logging test installed a non-propagating `pacer` logger,
+  hiding records from pytest capture. Replacing it with an isolated handler
+  made the assertion independent of logger setup order.

@@ -86,22 +86,22 @@ class Dispatcher:
                 at = next_attempt_at(self.clock.now(), b.attempts, self.cfg)
                 await self.store.schedule_retry(b.id, at, "rate_limited")
                 return
-            except TelephonyError as e:
+            except TelephonyError:
                 now = self.clock.now()
                 attempt_no, attempt_id = await self._record_placed_attempt(
                     b.id, started
                 )
                 await self.store.finish_attempt(attempt_id, now, "failed")
                 await self._after_call(b.id, attempt_no, "failed")
-                log.warning("dial failed borrower=%s err=%s", b.id, e)
+                log.warning("dial failed borrower=%s", b.id)
                 return
-            except Exception as e:
+            except Exception:
                 await self.store.schedule_retry(
                     b.id,
                     next_attempt_at(self.clock.now(), b.attempts, self.cfg),
                     "dispatcher_error",
                 )
-                log.warning("dial failed borrower=%s err=%s", b.id, e)
+                log.warning("dial failed borrower=%s", b.id)
                 return
 
             attempt_no, attempt_id = await self._record_placed_attempt(
@@ -189,5 +189,10 @@ class Dispatcher:
                 continue
             try:
                 await self.handle(item)
-            except Exception:
-                log.exception("worker %d: unhandled error for borrower %s", wid, item.borrower_id)
+            except Exception as error:
+                log.error(
+                    "worker %d failed for borrower=%s error_type=%s",
+                    wid,
+                    item.borrower_id,
+                    type(error).__name__,
+                )

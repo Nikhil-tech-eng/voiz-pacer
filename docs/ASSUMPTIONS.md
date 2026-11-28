@@ -19,6 +19,11 @@
   Safe handoff therefore depends on stopping claims and releasing/relinquishing
   work leases so another task can reclaim unstarted work, not only extending
   the task stop timeout.
+- T7 redaction applies to newly emitted log records. It masks 10-digit number
+  sequences and INR amounts but cannot detect arbitrary names or clean
+  historical log files/exports; borrower names therefore must never be
+  interpolated into log messages, and existing exports need separate
+  retention/incident handling.
 
 ## T1 assumptions
 
