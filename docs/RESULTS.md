@@ -122,7 +122,7 @@ Before values are the saved T3 scenario reports and the untouched
 
 T4 uses exact IST `[08:00, 19:00)` boundaries and reschedules out-of-window
 work to 08:00 on the next day without incrementing borrower attempts or
-placing a vendor CDR. The 1-second dispatch allowance prevents the vendor API
+placing a vendor CDR. The 5-second dispatch allowance prevents the vendor API
 delay from turning a near-19:00 dispatch into an out-of-window CDR.
 
 ## T5 before/after
@@ -140,3 +140,27 @@ values are in `out/after_t5_*.json`. In all four required scenarios,
 zero. The focused pytest test confirms that 429 and dispatcher-owned errors
 leave DB attempts and attempt rows at zero, while successful and hung calls
 keep DB attempt counts equal to per-borrower CDR counts.
+
+## T6 global rate limiter
+
+Only the authorized seed-1 default and seed-1 concurrency-120 scenarios were
+run for T6. Seed 2, three replicas, and hang-rate were deferred until T9.
+
+| Scenario | Before dials | T6 dials | Before 429s | T6 429s | T6 dials/hour |
+|---|---:|---:|---:|---:|---|
+| Seed 1 / default | 11,446 | 5,969 | 1,102 | 0 | 401–766 |
+| Seed 1 / concurrency 120 | 16,560 | 14,498 | 31,547 | 1 | 980–1,499 |
+
+Seed-1 default's pre-T6 values are from [out/after_t5_seed1.json](../out/after_t5_seed1.json);
+the concurrency-120 baseline is [out/before_t6_concurrency120.json](../out/before_t6_concurrency120.json).
+T6 reports are [out/after_t6_seed1.json](../out/after_t6_seed1.json) and
+[out/after_t6_concurrency120.json](../out/after_t6_concurrency120.json).
+The concurrency-120 run reduced 429s from 31,547 to 1 while retaining
+980–1,499 dials/hour (the baseline ranged about 1,000–1,700). The default
+seed-1 run also had zero 429s and zero out-of-window calls, but its throughput
+fell materially relative to the prior T5 report; repeats produced 4,698 and
+4,906 dials. This is a real unresolved throughput concern, not a successful
+no-regression claim. A first run before increasing the T4 dispatch guard had
+one late CDR; the final authorized reports have zero out-of-window dials.
+Other metrics such as duplicates, post-PTP dials, and end-of-run in-progress
+claims remain outside T6 scope and are not represented as fixed.

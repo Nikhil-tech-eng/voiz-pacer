@@ -52,7 +52,7 @@ Never edit `pacer/telephony.py` or `sim/report.py`. Do not edit INCIDENT.md or t
   Metric: `attempts_burned_without_dial` is 0, `borrowers_over_attempt_cap` is 0.
   Commit: `fix(dispatcher): count only real dial attempts`
 
-- [ ] **T6. Global rate limiter + backoff on 429.** One shared limiter at the vendor cap (30 starts / 60s), not per pod.
+- [x] **T6. Global rate limiter + backoff on 429.** One shared limiter at the vendor cap (30 starts / 60s), not per pod.
   Options needed: token bucket in DB row vs leased "start slots" vs central service; trade-offs for multi-pod.
   Show `--concurrency 120` no longer causes a 429 storm, and that `--replicas 3` stays under the cap.
   Metric: `vendor_429s` near 0.

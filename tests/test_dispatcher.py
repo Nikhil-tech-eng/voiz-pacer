@@ -7,7 +7,7 @@ from pacer.dispatcher import Dispatcher
 from pacer.scheduler import QueueItem
 from pacer.slots import SlotPool
 from pacer.store import Store
-from pacer.telephony import CallResult, RateLimited
+from pacer.telephony import CallResult, MockTelephony, RateLimited
 
 
 class HungTelephony:
@@ -77,6 +77,17 @@ class RecordingTelephony:
         return CallResult("no_answer", 5)
 
 
+class DelayedRecordingTelephony(RecordingTelephony):
+    def __init__(self, clock):
+        super().__init__()
+        self.clock = clock
+
+    async def dial(self, borrower_id: int, phone: str):
+        await self.clock.sleep(2)
+        self.dials.append(borrower_id)
+        return CallResult("no_answer", 5)
+
+
 class RateLimitedTelephony:
     async def dial(self, borrower_id: int, phone: str):
         raise RateLimited("429 Too Many Requests")
@@ -132,6 +143,171 @@ def test_dispatcher_does_not_burn_attempt_on_429():
         borrower = await store.get(1)
         assert borrower.attempts == 0
         assert len(store.attempts_snapshot()) == 0
+
+    asyncio.run(go())
+
+
+def test_concurrent_dispatchers_stay_under_vendor_start_limit():
+    async def go():
+        clock = SimClock(datetime(2026, 11, 24, 12, 0, tzinfo=IST), speed=1200)
+        store = Store(clock)
+        store.seed([{
+            "id": borrower_id,
+            "lender_id": "LENDER_A",
+            "name": "Test Borrower",
+            "phone": "9999999999",
+            "amount_due": 100,
+            "next_attempt_at": clock.now().isoformat(),
+        } for borrower_id in range(1, 36)])
+        tel = MockTelephony(clock, seed=3, hang_rate=0)
+        dispatcher = Dispatcher(
+            store,
+            asyncio.Queue(),
+            tel,
+            SlotPool(35),
+            clock,
+            PacerConfig(max_concurrency=35, workers=35, dial_timeout_s=600),
+        )
+
+        await asyncio.gather(*(
+            dispatcher.handle(QueueItem(borrower_id, clock.now()))
+            for borrower_id in range(1, 36)
+        ))
+
+        assert tel.rate_limited == 0
+        assert len(tel.cdrs) == 35
+
+    asyncio.run(go())
+
+
+def test_vendor_start_reservations_share_the_configured_spacing():
+    async def go():
+        clock = SimClock(datetime(2026, 11, 24, 12, 0, tzinfo=IST), speed=1)
+        store = await _seed_claimed_borrower(clock)
+
+        first_status, first_at = await store.reserve_vendor_start(
+            1, "sched-a", 3, 600, 660, 2.2
+        )
+        second_status, available_at = await store.reserve_vendor_start(
+            1, "sched-a", 3, 600, 660, 2.2
+        )
+
+        assert first_status == "reserved"
+        assert second_status == "wait"
+        assert available_at >= first_at + timedelta(seconds=2.2)
+
+    asyncio.run(go())
+
+
+def test_dispatcher_rechecks_lease_after_waiting_for_vendor_slot():
+    class ReassigningStore(Store):
+        def __init__(self, clock):
+            super().__init__(clock)
+            self.changed_owner = False
+
+        async def reserve_vendor_start(
+            self,
+            borrower_id,
+            owner,
+            max_attempts,
+            cooldown_seconds,
+            lease_seconds,
+            spacing_seconds,
+        ):
+            if not self.changed_owner:
+                self.db.execute(
+                    "UPDATE borrowers SET claim_owner = 'sched-b', claim_until = ? WHERE id = 1",
+                    ((self.clock.now() + timedelta(minutes=10)).isoformat(),),
+                )
+                self.db.commit()
+                self.changed_owner = True
+                return "wait", self.clock.now() + timedelta(seconds=2.2)
+            return "stale", self.clock.now()
+
+    async def go():
+        clock = SimClock(datetime(2026, 11, 24, 12, 0, tzinfo=IST), speed=1200)
+        store = ReassigningStore(clock)
+        store.seed([{
+            "id": 1,
+            "lender_id": "LENDER_A",
+            "name": "Test Borrower",
+            "phone": "9999999999",
+            "amount_due": 100,
+            "next_attempt_at": clock.now().isoformat(),
+        }])
+        await store.claim_due(clock.now(), 3, 1, "sched-a", 660)
+        tel = RecordingTelephony()
+        dispatcher = Dispatcher(
+            store,
+            asyncio.Queue(),
+            tel,
+            SlotPool(1),
+            clock,
+            PacerConfig(dial_timeout_s=600),
+        )
+
+        await dispatcher.handle(QueueItem(1, clock.now(), "sched-a"))
+
+        borrower = await store.get(1)
+        assert tel.dials == []
+        assert borrower.claim_owner == "sched-b"
+        assert borrower.status == "in_progress"
+
+    asyncio.run(go())
+
+
+def test_dispatcher_rechecks_calling_window_after_waiting_for_vendor_slot():
+    async def go():
+        clock = SimClock(datetime(2026, 11, 24, 18, 59, 57, 500000, tzinfo=IST), speed=1200)
+        store = await _seed_claimed_borrower(clock)
+        store.db.execute(
+            "UPDATE vendor_start_limiter SET last_reserved_at = ? WHERE id = 1",
+            (clock.now().isoformat(),),
+        )
+        store.db.commit()
+        tel = RecordingTelephony()
+        dispatcher = Dispatcher(
+            store,
+            asyncio.Queue(),
+            tel,
+            SlotPool(1),
+            clock,
+            PacerConfig(dial_timeout_s=600),
+        )
+
+        await dispatcher.handle(QueueItem(1, clock.now(), "sched-a"))
+
+        borrower = await store.get(1)
+        assert tel.dials == []
+        assert borrower.status == "pending"
+        assert borrower.attempts == 0
+        assert datetime.fromisoformat(borrower.next_attempt_at) == datetime(
+            2026, 11, 25, 8, 0, tzinfo=IST
+        )
+
+    asyncio.run(go())
+
+
+def test_dispatcher_preserves_calling_window_for_vendor_latency():
+    async def go():
+        clock = SimClock(datetime(2026, 11, 24, 18, 59, 58, 800000, tzinfo=IST), speed=1)
+        store = await _seed_claimed_borrower(clock)
+        tel = DelayedRecordingTelephony(clock)
+        dispatcher = Dispatcher(
+            store,
+            asyncio.Queue(),
+            tel,
+            SlotPool(1),
+            clock,
+            PacerConfig(dial_timeout_s=600),
+        )
+
+        await dispatcher.handle(QueueItem(1, clock.now(), "sched-a"))
+
+        borrower = await store.get(1)
+        assert tel.dials == []
+        assert borrower.status == "pending"
+        assert borrower.attempts == 0
 
     asyncio.run(go())
 

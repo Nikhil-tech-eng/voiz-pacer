@@ -68,10 +68,12 @@
   18:58 and ending at 19:04 is not treated as a breach. This interpretation
   must be confirmed by Lender A compliance: it is an assumption, not a final
   regulatory determination.
-- The dispatcher reserves a 1-second vendor API/dispatch allowance before
+- The dispatcher reserves a 5-second vendor API/dispatch allowance before
   invoking the mock vendor, because the mock records CDR start time only after
-  a 150 ms API delay. This prevents a call admitted near 19:00 from becoming
-  an out-of-window CDR. Production vendor latency should use a measured
+  a 150 ms API delay and simulation scheduling has additional timing jitter.
+  A regression test reproduces a late CDR with a 1-second allowance. The
+  5-second margin prevents a call admitted near 19:00 from becoming an
+  out-of-window CDR. Production vendor latency should use a measured
   configuration value rather than this simulator assumption.
 - The exact window is `[08:00:00, 19:00:00)` in Asia/Kolkata. A call at
   19:00:00 or later is out of window.
@@ -91,3 +93,21 @@
   dispatcher or local transport logic do not count.
 - Store attempt count and attempt-row count are compared against vendor CDR
   count per borrower. Vendor CDRs are the audit source of truth.
+
+## T6 assumptions
+
+- Production pods must share one transactional database row for the start
+  limiter. The SQLite simulator's `BEGIN IMMEDIATE` models serialization; a
+  Postgres implementation must lock/update the same singleton row in a
+  transaction. No process-local counter or lock provides the global limit.
+- A 2.2-second reservation spacing is intentionally conservative against the
+  vendor's rolling 30-starts-per-60-seconds rule. The reservation is consumed
+  even if a process crashes or the vendor call is not ultimately sent; this
+  trades some throughput for avoiding an unsafe permit refund.
+- The limiter check is combined with borrower attempt, cooldown, and claim
+  validation. The synthetic SQLite transaction has no simulated network
+  round-trip delay; production DB latency must be measured and monitored.
+- A 429 remains an unplaced call and follows the existing retry backoff.
+  T6's success criterion is near-zero 429s in the authorized seed-1 default
+  and concurrency-120 scenarios, not evidence for unrun seeds, replica
+  counts, or hang-rate scenarios.

@@ -84,7 +84,7 @@ checking accepts the whole 19:xx hour and ignores exact minutes/seconds.
 `pacer/dispatcher.py`. Work outside the window is released to pending and
 scheduled for 08:00 on the next day through a shared store operation; it does
 not increment attempt count or create an attempt row. The dispatcher uses a
-1-second vendor API/dispatch allowance so an admitted call cannot become a
+5-second vendor API/dispatch allowance so an admitted call cannot become a
 post-19:00 CDR after the vendor round trip. This implementation treats call
 START, not call END, as the compliance event and records the lender
 confirmation requirement in `docs/ASSUMPTIONS.md`.
@@ -106,3 +106,29 @@ Candidate approaches are:
 **Chosen:** option 2 for T5. It avoids false attempts for 429 and
 dispatcher-local exceptions, while counting successful, timeout/hang, and
 carrier-error outcomes that the vendor ledger establishes as placed calls.
+
+## T6 — Global vendor start-rate limit
+
+Candidate approaches:
+
+1. **Shared rolling-window rows in the database:** Insert and prune start
+   timestamps within one transaction. This models the vendor's exact rolling
+   window and allows short bursts, but every start adds/deletes a row and
+   concurrent pods contend on the shared table.
+2. **Shared paced-start row:** Atomically reserve the next start time in one
+   shared database row. This is compact, easy to audit, and serializes pod
+   reservations; the trade-off is conservative spacing and not refunding a
+   reservation if the worker dies before dialing.
+3. **Central limiter service:** Pods request permits from a shared service.
+   This separates rate policy from the pacer, but adds an operational
+   dependency, network hop, and failure mode.
+
+**Chosen:** option 2. A shared `vendor_start_limiter` row is reserved in the
+same transaction that validates borrower status, attempt cap, cooldown, and
+claim ownership. Reservations are spaced 2.2 seconds apart, slightly slower
+than the vendor's 30 starts / 60 seconds. A worker releases its local channel
+slot while waiting and checks its lease and the calling window again before
+dialing. Successful reservations are not refunded after a crash or local
+failure: conservative under-utilization is preferable to a cross-pod burst.
+429s still use the existing normal retry backoff; the limiter is intended to
+prevent them rather than use 429s as flow control.

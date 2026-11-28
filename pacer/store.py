@@ -7,7 +7,7 @@ Timestamps are stored as ISO-8601 strings in IST.
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from .clock import SimClock
 
@@ -36,6 +36,11 @@ CREATE TABLE call_attempts (
     ended_at    TEXT,
     outcome     TEXT
 );
+CREATE TABLE vendor_start_limiter (
+    id                  INTEGER PRIMARY KEY CHECK (id = 1),
+    last_reserved_at    TEXT
+);
+INSERT INTO vendor_start_limiter (id, last_reserved_at) VALUES (1, NULL);
 """
 
 
@@ -64,6 +69,101 @@ class Store:
 
     async def _rt(self):
         await self.clock.sleep(DB_ROUNDTRIP_S)
+
+    async def reserve_vendor_start(
+        self,
+        borrower_id: int,
+        owner: str,
+        max_attempts: int,
+        cooldown_seconds: int,
+        lease_seconds: int,
+        spacing_seconds: float,
+    ) -> Tuple[str, datetime]:
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            now = self.clock.now()
+            now_text = now.isoformat()
+            borrower = self.db.execute(
+                "SELECT status, attempts, last_outcome, last_dial_started_at,"
+                " claim_owner, claim_until FROM borrowers WHERE id = ?",
+                (borrower_id,),
+            ).fetchone()
+            if not borrower:
+                self.db.commit()
+                return "stale", now
+            if owner and (
+                borrower["status"] != "in_progress"
+                or borrower["claim_owner"] != owner
+                or not borrower["claim_until"]
+                or borrower["claim_until"] <= now_text
+            ):
+                self.db.commit()
+                return "stale", now
+            if borrower["last_outcome"] == "ptp":
+                self.db.execute(
+                    "UPDATE borrowers SET status = 'done', claim_owner = NULL,"
+                    " claim_until = NULL WHERE id = ?",
+                    (borrower_id,),
+                )
+                self.db.commit()
+                return "ptp", now
+            if borrower["status"] == "done" or borrower["attempts"] >= max_attempts:
+                self.db.execute(
+                    "UPDATE borrowers SET status = 'done', claim_owner = NULL,"
+                    " claim_until = NULL WHERE id = ?",
+                    (borrower_id,),
+                )
+                self.db.commit()
+                return "closed", now
+            if borrower["last_dial_started_at"] and borrower["last_dial_started_at"] > (
+                now - timedelta(seconds=cooldown_seconds)
+            ).isoformat():
+                self.db.commit()
+                return "blocked", now
+
+            row = self.db.execute(
+                "SELECT last_reserved_at FROM vendor_start_limiter WHERE id = 1"
+            ).fetchone()
+            last_reserved_at = row["last_reserved_at"]
+            if last_reserved_at:
+                available_at = datetime.fromisoformat(last_reserved_at) + timedelta(
+                    seconds=spacing_seconds
+                )
+                if now < available_at:
+                    if owner:
+                        self.db.execute(
+                            "UPDATE borrowers SET claim_until = ? WHERE id = ?"
+                            " AND claim_owner = ? AND claim_until > ?",
+                            (
+                                (now + timedelta(seconds=lease_seconds)).isoformat(),
+                                borrower_id,
+                                owner,
+                                now_text,
+                            ),
+                        )
+                    self.db.commit()
+                    return "wait", available_at
+
+            self.db.execute(
+                "UPDATE vendor_start_limiter SET last_reserved_at = ? WHERE id = 1",
+                (now_text,),
+            )
+            if owner:
+                self.db.execute(
+                    "UPDATE borrowers SET claim_until = ? WHERE id = ?"
+                    " AND claim_owner = ? AND claim_until > ?",
+                    (
+                        (now + timedelta(seconds=lease_seconds)).isoformat(),
+                        borrower_id,
+                        owner,
+                        now_text,
+                    ),
+                )
+            self.db.commit()
+            return "reserved", now
+        except Exception:
+            self.db.rollback()
+            raise
 
     # ---- seeding -------------------------------------------------------
     def seed(self, rows: List[dict]) -> None:
@@ -289,23 +389,41 @@ class Store:
         )
         self.db.commit()
 
-    async def reschedule_for_window(self, borrower_id: int, at: datetime) -> None:
+    async def reschedule_for_window(
+        self,
+        borrower_id: int,
+        at: datetime,
+        owner: Optional[str] = None,
+    ) -> None:
         await self._rt()
+        owner_clause = " AND claim_owner = ? AND claim_until > ?" if owner else ""
+        params = [at.isoformat(), borrower_id]
+        if owner:
+            params.extend((owner, self.clock.now().isoformat()))
         self.db.execute(
             "UPDATE borrowers SET status = 'pending', next_attempt_at = ?,"
-            " claim_owner = NULL, claim_until = NULL WHERE id = ?",
-            (at.isoformat(), borrower_id),
+            " claim_owner = NULL, claim_until = NULL WHERE id = ?" + owner_clause,
+            params,
         )
         self.db.commit()
 
-    async def release_if_in_progress(self, borrower_id: int, at: datetime) -> None:
+    async def release_if_in_progress(
+        self,
+        borrower_id: int,
+        at: datetime,
+        owner: Optional[str] = None,
+    ) -> None:
         await self._rt()
+        owner_clause = " AND claim_owner = ?" if owner else ""
+        params = [at.isoformat(), borrower_id]
+        if owner:
+            params.append(owner)
         self.db.execute(
             "UPDATE borrowers SET status = 'pending', next_attempt_at = ?, last_outcome = "
             "CASE WHEN last_outcome IS NULL THEN 'timed_out' ELSE last_outcome END,"
             " claim_owner = NULL, claim_until = NULL "
-            "WHERE id = ? AND status = 'in_progress'",
-            (at.isoformat(), borrower_id),
+            "WHERE id = ? AND status = 'in_progress'" + owner_clause,
+            params,
         )
         self.db.commit()
 

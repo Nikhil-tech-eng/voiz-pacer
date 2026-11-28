@@ -275,3 +275,49 @@ T5 fix evidence: the dispatcher records an attempt only after a successful
 vendor return, after a vendor/carrier `TelephonyError`, or after a timeout for
 which the vendor CDR establishes a placed call. 429 and generic dispatcher
 exceptions do not increment or insert.
+
+## T6: global vendor start-rate limit
+
+Root cause: dispatcher workers invoke the vendor directly with no shared
+rate-limit admission step. The vendor allows at most 30 starts in a rolling
+60-second window, but independent pods/workers can submit starts concurrently.
+The existing 429 handler does back off using the normal retry policy, but that
+only reacts after the vendor has already rejected a request; it does not
+coordinate starts across pods.
+
+Evidence: [pacer/dispatcher.py](../pacer/dispatcher.py:98) invokes
+`self.tel.dial()` without a limiter. The vendor's rolling-window limit is
+30 starts per 60 seconds at [pacer/telephony.py](../pacer/telephony.py:47),
+and [pacer/telephony.py](../pacer/telephony.py:59) raises 429 when the limit
+is reached. A current post-T5 run with `--concurrency 120` placed 16,560 calls
+and recorded 31,547 vendor 429s in
+[out/before_t6_concurrency120.json](../out/before_t6_concurrency120.json).
+A current three-scheduler run at default concurrency placed 10,644 calls and
+recorded 1,522 429s in
+[out/before_t6_replicas3.json](../out/before_t6_replicas3.json). Both reports
+were captured before T6 changes.
+
+T6 adds an atomic reservation in `Store.reserve_vendor_start()` at
+[pacer/store.py:73](../pacer/store.py:73), using the shared
+`vendor_start_limiter` row and a 2.2-second minimum spacing. Dispatcher
+admission and wait/recheck logic is at
+[pacer/dispatcher.py:122](../pacer/dispatcher.py:122); 429 continues to use
+the normal retry backoff. The regression test at
+[tests/test_dispatcher.py:150](../tests/test_dispatcher.py:150) failed on the
+original code with vendor 429s and passes with the limiter.
+
+Authorized verification was limited to seed 1 and concurrency 120. The final
+concurrency-120 report changed from 16,560 placed dials / 31,547 vendor 429s
+to 14,498 placed dials / 1 429 in
+[out/after_t6_concurrency120.json](../out/after_t6_concurrency120.json).
+Seed-1 default recorded 5,969 placed dials / 0 429s in
+[out/after_t6_seed1.json](../out/after_t6_seed1.json); two repeats recorded
+4,698 and 4,906 dials, also with 0 429s. The default run is materially below
+the post-T5 report (11,446 dials / 1,102 429s). The concurrency-120 run
+recorded 980–1,499 dials/hour versus about 1,000–1,700 before T6, with 1
+remaining 429. Treat default-throughput reduction and run-to-run variation as
+unresolved observations; do not infer that the limiter alone caused them
+without additional instrumentation. A first post-change run had one CDR at
+19:00:02.2, exposing that the prior 1-second T4 allowance was insufficient
+under simulated scheduling jitter. The guard was increased to five seconds,
+and a regression test fails with the 1-second guard and passes with five.

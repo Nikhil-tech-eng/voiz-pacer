@@ -13,6 +13,7 @@ from .store import Store
 from .telephony import MockTelephony, RateLimited, TelephonyError
 
 log = logging.getLogger("pacer.dispatcher")
+DIAL_START_GUARD_S = 5.0
 
 
 class Dispatcher:
@@ -35,31 +36,7 @@ class Dispatcher:
             return  # another worker already has this borrower
 
         await self.slots.acquire()
-        if item.owner:
-            renewed = await self.store.renew_claim(
-                b.id,
-                item.owner,
-                self.clock.now(),
-                self.cfg.dial_timeout_s + 60,
-            )
-            if not renewed:
-                self.slots.release()
-                return
-        allowed = await self.store.pre_dial_allowed(
-            b.id,
-            item.owner,
-            self.clock.now(),
-            self.cfg.max_attempts_per_day,
-            600,
-        )
-        if not allowed:
-            current = await self.store.get(b.id)
-            if current.last_outcome == "ptp":
-                await self.store.close(b.id, "ptp")
-            elif current.status == "done" or current.attempts >= self.cfg.max_attempts_per_day:
-                await self.store.close(b.id, "closed")
-            self.slots.release()
-            return
+        slot_held = [True]
         dial_time = self.clock.now()
         if not within_calling_window(dial_time, self.cfg):
             await self.store.reschedule_for_window(
@@ -77,14 +54,7 @@ class Dispatcher:
                 )
                 return
             await self.store.mark_in_progress(b.id)
-            started = self.clock.now()
-            if not within_calling_window(started, self.cfg):
-                await self.store.reschedule_for_window(
-                    b.id,
-                    next_calling_window(started, self.cfg),
-                )
-                return
-            call_start = self.clock.now() + timedelta(seconds=1.0)
+            call_start = self.clock.now() + timedelta(seconds=DIAL_START_GUARD_S)
             if not within_calling_window(call_start, self.cfg):
                 await self.store.reschedule_for_window(
                     b.id,
@@ -92,6 +62,10 @@ class Dispatcher:
                 )
                 return
 
+            if not await self._wait_for_vendor_start_slot(b.id, item.owner, slot_held):
+                return
+
+            started = self.clock.now()
             log.info("dialing borrower=%s", b.id)
             try:
                 result = await asyncio.wait_for(
@@ -137,8 +111,60 @@ class Dispatcher:
             await self._after_call(b.id, attempt_no, result.outcome)
             log.info("call ended borrower=%s outcome=%s", b.id, result.outcome)
         finally:
-            await self.store.release_if_in_progress(b.id, self.clock.now())
+            await self.store.release_if_in_progress(
+                b.id,
+                self.clock.now(),
+                item.owner or None,
+            )
+            if slot_held[0]:
+                self.slots.release()
+
+    async def _wait_for_vendor_start_slot(
+        self,
+        borrower_id: int,
+        owner: str,
+        slot_held: list[bool],
+    ) -> bool:
+        while True:
+            call_start = self.clock.now() + timedelta(seconds=DIAL_START_GUARD_S)
+            if not within_calling_window(call_start, self.cfg):
+                await self.store.reschedule_for_window(
+                    borrower_id,
+                    next_calling_window(call_start, self.cfg),
+                    owner or None,
+                )
+                return False
+
+            status, available_at = await self.store.reserve_vendor_start(
+                borrower_id,
+                owner,
+                self.cfg.max_attempts_per_day,
+                600,
+                self.cfg.dial_timeout_s + 60,
+                self.cfg.vendor_start_spacing_s,
+            )
+            if status == "reserved":
+                call_start = self.clock.now() + timedelta(seconds=DIAL_START_GUARD_S)
+                if not within_calling_window(call_start, self.cfg):
+                    await self.store.reschedule_for_window(
+                        borrower_id,
+                        next_calling_window(call_start, self.cfg),
+                        owner or None,
+                    )
+                    return False
+                return True
+            if status != "wait":
+                return False
+
+            wait_seconds = max(
+                0.0,
+                (available_at - self.clock.now()).total_seconds(),
+            )
             self.slots.release()
+            slot_held[0] = False
+            await self.clock.sleep(wait_seconds)
+            await self.slots.acquire()
+            slot_held[0] = True
 
     async def _record_placed_attempt(self, borrower_id: int, started):
         attempt_no = await self.store.increment_attempts(borrower_id)

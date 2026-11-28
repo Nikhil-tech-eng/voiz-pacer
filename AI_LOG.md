@@ -158,3 +158,31 @@
   to be entirely unplaced. The vendor mock defines it as a call placed but
   carrier-failed, with a CDR already appended, so T5 now counts it while
   excluding `RateLimited` (429) and generic own exceptions.
+
+## 2026-11-28 - T6 global rate limiter
+
+- **Prompt/output:** Compare 2–3 cross-pod limiter designs, recommend one, and
+  implement it so vendor 429s are near zero without collapsing throughput.
+  The user selected a shared DB paced-slot design, 2.2-second spacing, lease
+  and calling-window rechecks after waits, and no refund for unused permits.
+- **Tools:** Added concurrency and wait-boundary regression tests; confirmed
+  the concurrent-dispatch regression failed on the original code. Ran the
+  complete pytest suite, then only the authorized seed-1 default and
+  concurrency-120 simulations.
+- **Changed:** Added a singleton shared limiter row, atomic reservation with
+  borrower/claim checks, local-slot release during waits, and owner-conditional
+  cleanup. Documented design options, assumptions, diagnosis, and results.
+  The final suite passes 28 tests.
+- **Results:** Concurrency 120: 14,498 dials / 1 429 versus 16,560 / 31,547
+  before T6. Seed-1 default: 5,969 / 0 versus the prior 11,446 / 1,102; two
+  repeats produced 4,698 and 4,906 dials. The default-throughput regression
+  remains unresolved and is explicitly recorded rather than attributed
+  without evidence. Seed 2, replicas, and hang-rate were not run after the
+  user's restriction.
+- **AI wrong/incomplete caught:** The first post-change seed-1 simulation had
+  one CDR at 19:00:02.2 despite zero 429s. The 1-second calling-window margin
+  was insufficient under simulated scheduling jitter. A focused test failed
+  with that margin; increasing it to five seconds made the test pass, and the
+  final authorized reports show zero out-of-window CDRs.
+- **Rejected:** No edit to `pacer/telephony.py` or `sim/report.py`; no
+  unapproved scenario runs.

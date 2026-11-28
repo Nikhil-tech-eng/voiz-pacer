@@ -22,6 +22,7 @@ class PacerConfig:
 
     # --- dialing ---
     dial_timeout_s: int = 600          # hard cap on a single call (setup + conversation)
+    vendor_start_spacing_s: float = 2.2
 
     # --- compliance (RBI Fair Practices Code / recovery-agent norms) ---
     window_start: time = time(8, 0)
