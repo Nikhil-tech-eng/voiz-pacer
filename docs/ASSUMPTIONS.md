@@ -40,3 +40,13 @@
   token, not an ephemeral in-process lock.
 - The atomic update is a database operation, not a Python lock or in-memory
   queue-deduplication mechanism.
+
+## T2 duplicate follow-up assumptions
+
+- A 600-second claim is renewed to `dial_timeout_s + 60` immediately before
+  dialing. The extra 60 seconds covers queue/timeout boundary timing.
+- A 429 does not set or retain `last_dial_started_at`; only actual dispatch
+  start, timeout, TelephonyError, or successful call result records a real
+  dial start.
+- The duplicate report window is a minimum 600-second no-redial guard. Retry
+  policy remains a separate later scheduling decision.

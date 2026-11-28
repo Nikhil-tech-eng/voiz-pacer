@@ -182,3 +182,24 @@ duplicate metric dropped from T1 values of 4013/2861/1858/2628 to
 20/15/5/70 in the four required T2 scenario runs. Remaining duplicates need
 the T3 PTP/dial-time revalidation and are not evidence that T2's atomic claim
 failed.
+
+### T2 duplicate follow-up
+
+The remaining duplicate pairs have two claim/retry causes:
+
+1. The claim lease was exactly 600 seconds, equal to the dial timeout. A
+   call could cross the reclaim boundary or wait in queue after claiming.
+   The dispatcher now renews the owner lease to `dial_timeout_s + 60` before
+   dialing.
+2. HTTP 429 work used `schedule_retry(..., now, ...)`, making it immediately
+   eligible again. It now uses `next_attempt_at()` with the normal 30-minute
+   linear backoff.
+
+The store also records `last_dial_started_at` at vendor invocation and blocks
+a claim for 600 seconds. 429s clear that timestamp because no CDR was placed.
+This is a DB guard shared by all pods, not an in-process cooldown.
+
+CDR/attempt evidence: trace pairs showed a hung CDR followed by a later CDR
+and attempt rows with attempt_no 1 then 2. A separate attempt snapshot showed
+a 429 attempt row with no CDR followed later by a real attempt. This confirms
+429 and lease timing must be separated from vendor CDRs.

@@ -33,11 +33,22 @@ class Dispatcher:
             return  # another worker already has this borrower
 
         await self.slots.acquire()
+        if item.owner:
+            renewed = await self.store.renew_claim(
+                b.id,
+                item.owner,
+                self.clock.now(),
+                self.cfg.dial_timeout_s + 60,
+            )
+            if not renewed:
+                self.slots.release()
+                return
         try:
             await self.store.mark_in_progress(b.id)
             attempt_no = await self.store.increment_attempts(b.id)
             started = self.clock.now()
             attempt_id = await self.store.insert_attempt(b.id, attempt_no, started)
+            await self.store.record_dial_start(b.id, started)
 
             log.info("dialing borrower=%s name=%s phone=%s due=INR %s attempt=%d",
                      b.id, b.name, b.phone, b.amount_due, attempt_no)
@@ -53,8 +64,10 @@ class Dispatcher:
                 log.warning("dial timed out borrower=%s", b.id)
                 return
             except RateLimited:
+                await self.store.clear_dial_start(b.id)
                 await self.store.finish_attempt(attempt_id, self.clock.now(), "rate_limited")
-                await self.store.schedule_retry(b.id, self.clock.now(), "rate_limited")
+                at = next_attempt_at(self.clock.now(), attempt_no, self.cfg)
+                await self.store.schedule_retry(b.id, at, "rate_limited")
                 return
             except TelephonyError as e:
                 now = self.clock.now()

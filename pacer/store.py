@@ -25,7 +25,8 @@ CREATE TABLE borrowers (
     next_attempt_at TEXT NOT NULL,
     last_outcome    TEXT,
     claim_owner     TEXT,
-    claim_until     TEXT
+    claim_until     TEXT,
+    last_dial_started_at TEXT
 );
 CREATE TABLE call_attempts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -51,6 +52,7 @@ class Borrower:
     last_outcome: Optional[str]
     claim_owner: Optional[str] = None
     claim_until: Optional[str] = None
+    last_dial_started_at: Optional[str] = None
 
 
 class Store:
@@ -106,8 +108,15 @@ class Store:
                 " ((status = 'pending' AND (claim_owner IS NULL OR claim_until IS NULL))"
                 " OR (status = 'in_progress' AND claim_until <= ?))"
                 " AND next_attempt_at <= ? AND attempts < ?"
+                " AND (last_dial_started_at IS NULL OR last_dial_started_at <= ?)"
                 " ORDER BY next_attempt_at, id LIMIT ?",
-                (now_text, now_text, max_attempts, limit),
+                (
+                    now_text,
+                    now_text,
+                    max_attempts,
+                    (now - timedelta(seconds=600)).isoformat(),
+                    limit,
+                ),
             ).fetchall()
             claimed = []
             for row in rows:
@@ -115,8 +124,15 @@ class Store:
                     "UPDATE borrowers SET status = 'in_progress', claim_owner = ?, claim_until = ?"
                     " WHERE id = ? AND"
                     " ((status = 'pending' AND (claim_owner IS NULL OR claim_until IS NULL))"
-                    " OR (status = 'in_progress' AND claim_until <= ?))",
-                    (owner, lease_until, row["id"], now_text),
+                    " OR (status = 'in_progress' AND claim_until <= ?))"
+                    " AND (last_dial_started_at IS NULL OR last_dial_started_at <= ?)",
+                    (
+                        owner,
+                        lease_until,
+                        row["id"],
+                        now_text,
+                        (now - timedelta(seconds=600)).isoformat(),
+                    ),
                 )
                 if cur.rowcount == 1:
                     claimed.append(Borrower(**dict(row)))
@@ -144,6 +160,41 @@ class Store:
         if not row or row["status"] != "in_progress" or row["claim_owner"] != owner:
             return False
         return bool(row["claim_until"] and row["claim_until"] > now.isoformat())
+
+    async def renew_claim(
+        self,
+        borrower_id: int,
+        owner: str,
+        now: datetime,
+        lease_seconds: int,
+    ) -> bool:
+        await self._rt()
+        lease_until = (now + timedelta(seconds=lease_seconds)).isoformat()
+        now_text = now.isoformat()
+        cur = self.db.execute(
+            "UPDATE borrowers SET claim_until = ?"
+            " WHERE id = ? AND status = 'in_progress'"
+            " AND claim_owner = ? AND claim_until > ?",
+            (lease_until, borrower_id, owner, now_text),
+        )
+        self.db.commit()
+        return cur.rowcount == 1
+
+    async def record_dial_start(self, borrower_id: int, started_at: datetime) -> None:
+        await self._rt()
+        self.db.execute(
+            "UPDATE borrowers SET last_dial_started_at = ? WHERE id = ?",
+            (started_at.isoformat(), borrower_id),
+        )
+        self.db.commit()
+
+    async def clear_dial_start(self, borrower_id: int) -> None:
+        await self._rt()
+        self.db.execute(
+            "UPDATE borrowers SET last_dial_started_at = NULL WHERE id = ?",
+            (borrower_id,),
+        )
+        self.db.commit()
 
     async def increment_attempts(self, borrower_id: int) -> int:
         await self._rt()

@@ -45,3 +45,15 @@ cross-pod-safe claim shared by the SQLite simulator and production Postgres.
 The scheduler enqueues only rows it won. The dispatcher verifies owner and
 lease before dialing. 429 responses return work to the normal pending state
 instead of bypassing claims with an ownerless queue item.
+
+## T2 follow-up — lease, 429, and dial-start guard
+
+The 600-second lease and dial timeout were equal, and 429 retries used `now`
+instead of retry backoff. Candidate fixes were a longer/renewed lease, normal
+backoff, and a shared DB dial timestamp.
+
+**Chosen:** all three, scoped to T2: renew a valid claim before dispatch,
+back off 429 retries for 30 minutes, and block a new claim for 600 seconds
+after a real dial start. The DB timestamp is shared across pods; 429 clears
+it because no CDR exists. This is stronger than in-process dedupe and does
+not modify the vendor mock or CDR report.

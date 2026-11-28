@@ -73,3 +73,18 @@ same-borrower enqueueing. The large reduction in duplicate CDRs is the primary
 T2 effect. The final `in_progress` counts are queue/lease state at simulation
 end and are not evidence of a worker slot leak; T8 will add graceful drain and
 lease release.
+
+## T2 follow-up results
+
+After lease renewal, 429 backoff, and a shared 600-second dial-start guard:
+
+| Scenario | Dials | 429s | Dups <10m | Stuck |
+|---|---:|---:|---:|---:|
+| Seed 1 | 8558 | 672 | 44 | 319 |
+| Seed 2 | 8298 | 639 | 58 | 536 |
+| 3 schedulers | 7416 | 881 | 35 | 719 |
+| Hang rate 0.05 | 7946 | 555 | 74 | 296 |
+
+These values vary by seed and wall-clock timing; they are evidence, not
+deterministic targets. The guard has focused coverage for 599 seconds versus
+600 seconds, wrong-owner claims, expired claims, and 429 backoff/clearing.

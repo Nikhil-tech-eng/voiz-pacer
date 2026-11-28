@@ -76,3 +76,26 @@
   predicate was corrected to admit expired in-progress rows. Remaining
   duplicate CDRs in the runs are now attributed to later PTP/dial validation
   work rather than repeated scheduler claims.
+
+## Where the AI was wrong or incomplete
+
+1. **Wrong numbers in the diagnosis (Copilot, T0).** The baseline table showed 2152 dials / 52 429s, but my saved baseline (`out/before_default.json`) has 2160 dials / 370 429s, and "PTP calls 282" was really the `dials_after_ptp` metric. Caught: compared the table against my own JSON files. Fix: regenerated the table from `out/` and relabelled the metrics.
+2. **Wrong claim about concurrency (Copilot, T0).** It said more concurrency helps only below the vendor cap. The sim shows about 800 dials/hour at 40 channels, far below the cap of 1800/hour, so channels are the binding constraint at 40 and the cap binds only when channels are raised (concurrency 120 gave about 1650/hour plus a 429 storm). Caught: computed dials/min from the hourly table. Fix: corrected the diagnosis.
+3. **Incident-claims list included things nobody said (Copilot, T0).** Items 2 and 5 argued against claims that were never made. Caught: re-read INCIDENT.md against the list. Fix: replaced them with real misleading claims (GLM latency vs the 10:15 scale-out, "health checks green").
+4. **Overstated fix (Copilot, T2).** It reported "duplicates dropped substantially", but `dup_dials_within_10min` was still 20. Caught: opened the JSON instead of trusting the summary. Fix: <fill in once you find the cause, e.g. lease shorter than call timeout, or legitimate retries>.
+
+## 2026-11-28 - T2 duplicate follow-up
+
+- **Prompt/output:** Investigate the remaining duplicate CDRs, compare lease
+  and retry timing, show CDR/attempt evidence, add fixes, rerun seed 1, seed 2,
+  3 replicas, and 5% hangs, then stop.
+- **Tools:** pytest, CDR ledger tracing, Store attempt snapshots, and four
+  campaign simulations.
+- **Changed:** Renewed valid claims beyond dial timeout, replaced immediate
+  429 reclaim with linear retry backoff, and added a shared 600-second
+  `last_dial_started_at` claim guard.
+- **Rejected:** No edit to `pacer/telephony.py` or `sim/report.py`.
+- **AI wrong/incomplete caught:** The initial T2 summary overstated that
+  remaining duplicates were primarily PTP revalidation. CDR/attempt tracing
+  identified equal timeout/lease boundaries and immediate 429 reclaims as
+  separate T2 defects. Those are now guarded in code and tests.
