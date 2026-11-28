@@ -35,7 +35,26 @@ resource "aws_security_group" "db" {
     from_port   = 5432
     to_port     = 5432
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    security_groups = [aws_security_group.ecs_tasks.id]
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["10.0.0.0/8"]
+  }
+}
+
+resource "aws_security_group" "ecs_tasks" {
+  name   = "voiz-pacer-ecs-tasks"
+  vpc_id = var.vpc_id
+
+  ingress {
+    from_port   = 8080
+    to_port     = 8080
+    protocol    = "tcp"
+    cidr_blocks = ["10.0.0.0/8"]
   }
 
   egress {
@@ -44,6 +63,11 @@ resource "aws_security_group" "db" {
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
+}
+
+resource "aws_db_subnet_group" "pacer" {
+  name       = "voiz-pacer-db"
+  subnet_ids = var.private_subnet_ids
 }
 
 resource "aws_db_instance" "pacer" {
@@ -55,13 +79,14 @@ resource "aws_db_instance" "pacer" {
   db_name                 = "pacer"
   username                = "pacer_admin"
   password                = "Pacer@2026!"
-  publicly_accessible     = true
+  publicly_accessible     = false
   multi_az                = false
   storage_encrypted       = false
   backup_retention_period = 0
   skip_final_snapshot     = true
   deletion_protection     = false
   vpc_security_group_ids  = [aws_security_group.db.id]
+  db_subnet_group_name    = aws_db_subnet_group.pacer.name
 }
 
 # ---------------------------------------------------------------- logs
@@ -145,8 +170,9 @@ resource "aws_ecs_service" "pacer" {
   launch_type     = "FARGATE"
 
   network_configuration {
-    subnets          = var.public_subnet_ids
-    assign_public_ip = true
+    subnets         = var.private_subnet_ids
+    security_groups = [aws_security_group.ecs_tasks.id]
+    assign_public_ip = false
   }
 }
 
